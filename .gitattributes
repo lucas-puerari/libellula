@@ -1,0 +1,3 @@
+# Bash runs the scripts on every platform, Windows included, and stops at a
+# carriage return: keep LF on checkout whatever core.autocrlf says.
+*.sh text eol=lf

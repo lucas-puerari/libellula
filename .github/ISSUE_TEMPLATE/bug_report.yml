@@ -1,0 +1,49 @@
+name: Bug report
+description: Libellula fails, crashes or generates something a reference implementation does not.
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The output of `libellula --version`, or the commit for a build from source.
+    validations:
+      required: true
+  - type: textarea
+    id: hardware
+    attributes:
+      label: Hardware
+      description: The output of `libellula inspect hardware`, the operating system and the storage the model is on.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: model
+    attributes:
+      label: Model
+      description: Format (GGUF, safetensors, MLX or ONNX), where it comes from (a link) and its quantization.
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command
+      description: The exact command, with every option.
+      render: sh
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: For wrong output, what a reference implementation (llama.cpp, mlx-lm or ONNX Runtime GenAI) generates for the same prompt.
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Libellula's output and error message.
+      render: text
+    validations:
+      required: true

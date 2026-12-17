@@ -1,0 +1,27 @@
+pre-commit:
+  piped: true
+  jobs:
+    - name: branch
+      run: |
+        branch="$(git symbolic-ref --short HEAD 2>/dev/null || true)"
+        [ -n "$branch" ] || exit 0
+        case "$branch" in
+          main|master) echo "Create a branch before committing to $branch."; exit 1 ;;
+        esac
+        pattern='^(feature|fix|refactor|docs|test|chore|perf|build|ci|release)/[a-z0-9]+([._/-][a-z0-9]+)*$'
+        printf '%s\n' "$branch" | grep -Eq "$pattern" || {
+          echo "Expected type/name, e.g. feature/block-reader"; exit 1;
+        }
+    - name: whitespace
+      run: git diff --cached --check
+    - name: Rust checks and 100% line and function coverage
+      run: sh scripts/check-staged.sh
+
+commit-msg:
+  jobs:
+    - name: conventional commit
+      run: |
+        pattern='^(feat|fix|refactor|docs|test|chore|perf|build|ci)(\([a-z0-9._/-]+\))?!?: .+'
+        head -n 1 "{1}" | grep -Eq "$pattern" || {
+          echo "Expected a Conventional Commit, e.g. feat(cpu): stream matrix rows"; exit 1;
+        }

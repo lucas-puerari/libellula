@@ -1,0 +1,21 @@
+# Monthly pull requests for GitHub Actions (pinned by commit SHA) and Cargo
+# dependencies. Each one runs CI like any other change.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: ci
+  - package-ecosystem: cargo
+    directories:
+      - /
+      - /fuzz
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: build
+    groups:
+      cargo:
+        patterns: ["*"]

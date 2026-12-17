@@ -1,0 +1,164 @@
+use crate::{Result, decoder::math::RopeLayout};
+use libellula_gguf::{Index, ModelMetadata};
+
+// A dense pre-norm decoder with an explicit head width. The attention
+// projection can be wider than the residual stream.
+pub(crate) struct Config {
+    pub layers: usize,
+    pub dim: usize,
+    pub hidden: usize,
+    pub heads: usize,
+    pub kv_heads: usize,
+    pub width: usize,
+    pub context: usize,
+    pub eps: f32,
+    pub qk_norm: bool,
+    /// Qwen2 adds learned biases to the query, key and value projections.
+    pub qkv_bias: bool,
+    /// Mixture-of-experts layers: experts per layer and experts used per
+    /// token. Zero experts means dense feed-forward layers.
+    pub experts: usize,
+    pub experts_used: usize,
+    pub rope_layout: RopeLayout,
+    pub frequencies: Vec<f32>,
+    pub magnitude: f32,
+    original_context: usize,
+    temperature: f32,
+}
+
+impl Config {
+    pub fn parse(index: &Index, meta: &ModelMetadata) -> Result<Self> {
+        let arch = index.architecture.as_deref().unwrap_or_default();
+        if !matches!(arch, "mistral3" | "llama" | "qwen2" | "qwen3" | "qwen3moe") {
+            return Err(format!("unsupported decoder architecture {arch:?}").into());
+        }
+        let key = |k: &str| format!("{arch}.{k}");
+        let int = |k: &str| meta.integers.get(&key(k)).copied().map(|x| x as usize);
+        let float = |k: &str, default| meta.floats.get(&key(k)).copied().unwrap_or(default);
+        let layers = int("block_count").unwrap_or(0);
+        let dim = int("embedding_length").unwrap_or(0);
+        let experts = int("expert_count").unwrap_or(0);
+        let experts_used = int("expert_used_count").unwrap_or(0);
+        let hidden = if arch == "qwen3moe" {
+            if experts_used == 0 || experts_used > experts || experts > 4096 {
+                return Err("unsupported expert counts".into());
+            }
+            int("expert_feed_forward_length").unwrap_or(0)
+        } else {
+            int("feed_forward_length").unwrap_or(0)
+        };
+        let heads = int("attention.head_count").unwrap_or(0);
+        let kv_heads = int("attention.head_count_kv").unwrap_or(heads);
+        let context = int("context_length").unwrap_or(0);
+        let width = int("attention.key_length").unwrap_or(dim / heads.max(1));
+        let eps = float("attention.layer_norm_rms_epsilon", 0.0);
+        let base = float("rope.freq_base", 10000.0);
+        let temperature = float("attention.temperature_scale", 0.0);
+        let original_context = int("rope.scaling.original_context_length").unwrap_or(context);
+        if [
+            layers,
+            dim,
+            hidden,
+            heads,
+            kv_heads,
+            width,
+            context,
+            original_context,
+        ]
+        .contains(&0)
+            || layers > 4096
+            || width > 65536
+            || !width.is_multiple_of(2)
+            || !heads.is_multiple_of(kv_heads)
+            || int("attention.value_length").unwrap_or(width) != width
+            || int("rope.dimension_count").unwrap_or(width) != width
+            || int("attention.sliding_window").unwrap_or(0) != 0
+            || !eps.is_finite()
+            || eps <= 0.0
+            || !base.is_finite()
+            || base <= 1.0
+            || !temperature.is_finite()
+            || temperature < 0.0
+        {
+            return Err(
+                "unsupported decoder dimensions, normalization or attention settings".into(),
+            );
+        }
+        let scaling = meta
+            .strings
+            .get(&key("rope.scaling.type"))
+            .map(String::as_str);
+        let (factor, low, high, magnitude) = match scaling {
+            None | Some("none") => (1., 0., 1., 1.),
+            Some("yarn") => {
+                let factor = float("rope.scaling.factor", 0.);
+                let fast = float("rope.scaling.yarn_beta_fast", 32.);
+                let slow = float("rope.scaling.yarn_beta_slow", 1.);
+                let log_mul = float("rope.scaling.yarn_log_multiplier", 0.);
+                if ![factor, fast, slow, log_mul].iter().all(|v| v.is_finite())
+                    || factor < 1.
+                    || slow <= 0.
+                    || fast <= slow
+                    || log_mul < 0.
+                {
+                    return Err("invalid YaRN parameters".into());
+                }
+                let correction = |rotations| {
+                    let cycles: f32 = original_context as f32 / (rotations * std::f32::consts::TAU);
+                    width as f32 * cycles.ln() / (2. * base.ln())
+                };
+                let log = 0.1 * factor.ln();
+                (
+                    factor,
+                    correction(fast).floor().max(0.),
+                    correction(slow).ceil(),
+                    (1. + log) / (1. + log_mul * log),
+                )
+            }
+            _ => return Err("unsupported RoPE scaling".into()),
+        };
+        let frequencies = (0..width / 2)
+            .map(|i| {
+                let ramp = ((i as f32 - low) / (high - low).max(0.001)).clamp(0., 1.);
+                base.powf(-2. * i as f32 / width as f32) * (1. - ramp + ramp / factor)
+            })
+            .collect();
+        Ok(Self {
+            layers,
+            dim,
+            hidden,
+            heads,
+            kv_heads,
+            width,
+            context,
+            eps,
+            qk_norm: matches!(arch, "qwen3" | "qwen3moe"),
+            qkv_bias: arch == "qwen2",
+            experts: if arch == "qwen3moe" { experts } else { 0 },
+            experts_used,
+            rope_layout: if matches!(arch, "qwen2" | "qwen3" | "qwen3moe") {
+                RopeLayout::SplitHalf
+            } else {
+                RopeLayout::Adjacent
+            },
+            frequencies,
+            magnitude,
+            original_context,
+            temperature,
+        })
+    }
+
+    /// F32 vectors loaded once: norms, and Qwen2's projection biases.
+    pub fn norm_values(&self) -> u128 {
+        let pairs = 2 * self.layers as u128;
+        let biases = (self.heads + 2 * self.kv_heads) as u128 * self.width as u128;
+        (pairs + 1) * self.dim as u128
+            + pairs * self.width as u128 * u128::from(self.qk_norm)
+            + self.layers as u128 * biases * u128::from(self.qkv_bias)
+    }
+
+    pub fn attention_scale(&self, position: usize) -> f32 {
+        let segment = position / self.original_context;
+        (1.0 + self.temperature * (segment as f32).ln_1p()) / (self.width as f32).sqrt()
+    }
+}

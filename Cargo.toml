@@ -1,0 +1,37 @@
+[workspace]
+resolver = "3"
+members = ["crates/bench", "crates/core", "crates/inference", "crates/gguf", "crates/cpu", "crates/cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/lucas-puerari/libellula"
+publish = false
+
+[workspace.dependencies]
+libellula-inference = { path = "crates/inference" }
+regex = "1.13.1"
+serde_json = "1.0.157"
+libellula-bench = { path = "crates/bench" }
+nix = { version = "0.32.0", default-features = false, features = ["resource"] }
+libellula-core = { path = "crates/core" }
+libellula-gguf = { path = "crates/gguf" }
+libellula-cpu = { path = "crates/cpu" }
+byteorder = "1.5.0"
+tempfile = "3.27.0"
+thiserror = "2.0.21"
+
+# One optimization unit lets the kernels inline across crates: on an M4 Pro
+# this raised Qwen3-0.6B decode with resident weights by about a quarter,
+# with identical output. Keep unwinding: the CPU pool catches worker panics.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }

@@ -1,0 +1,41 @@
+name: Performance report
+description: Libellula is slower, reads more or uses more memory than expected.
+labels: [performance]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The output of `libellula --version`, or the commit for a build from source.
+    validations:
+      required: true
+  - type: textarea
+    id: hardware
+    attributes:
+      label: Hardware
+      description: The output of `libellula inspect hardware`, the operating system, RAM and the storage the model is on.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: model
+    attributes:
+      label: Model
+      description: Format, where it comes from (a link), quantization and file size.
+    validations:
+      required: true
+  - type: textarea
+    id: measurement
+    attributes:
+      label: Measurement
+      description: The exact `libellula benchmark inference ... --csv` command and its output for several runs.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: baseline
+    attributes:
+      label: Baseline
+      description: What you compare with (another engine, another Libellula version or other options), the command and its numbers on the same machine.
+    validations:
+      required: true

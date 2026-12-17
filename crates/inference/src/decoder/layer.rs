@@ -1,0 +1,254 @@
+//! One decoder layer: attention with a persistent KV cache, then a dense or
+//! mixture-of-experts SwiGLU feed-forward block.
+use crate::Result;
+use crate::decoder::config::Config;
+use crate::decoder::math::{self, KvCache, rms_norm, rms_norm_heads, rotate, swiglu};
+use crate::weights::source::Source;
+use crate::weights::{self, Projection, Runtime, Weights, apply_shared};
+use libellula_cpu::CpuPool;
+
+pub(crate) struct Layer<'a> {
+    qk_norm: Option<(Vec<f32>, Vec<f32>)>,
+    qkv_bias: Option<[Vec<f32>; 3]>,
+    attention_norm: Vec<f32>,
+    ffn_norm: Vec<f32>,
+    q: Projection<'a>,
+    k: Projection<'a>,
+    v: Projection<'a>,
+    output: Projection<'a>,
+    ffn: Ffn<'a>,
+    cache: KvCache,
+}
+
+enum Ffn<'a> {
+    Dense(Box<[Projection<'a>; 3]>),
+    /// A router and gate, up and down projections per expert.
+    Experts {
+        router: Box<Projection<'a>>,
+        experts: Vec<[Projection<'a>; 3]>,
+        used: usize,
+    },
+}
+
+impl<'a> Layer<'a> {
+    pub(crate) fn load(
+        weights: &Weights<'a>,
+        source: &Source,
+        c: &Config,
+        layer: usize,
+        capacity: usize,
+    ) -> Result<Self> {
+        let name = |part: &str| format!("blk.{layer}.{part}.weight");
+        let project = |part, cols, rows| weights.projection(&name(part), cols, rows);
+        let q = c.heads * c.width;
+        let kv = c.kv_heads * c.width;
+        Ok(Self {
+            qk_norm: if c.qk_norm {
+                Some((
+                    weights.norm(source, &name("attn_q_norm"), c.width)?,
+                    weights.norm(source, &name("attn_k_norm"), c.width)?,
+                ))
+            } else {
+                None
+            },
+            qkv_bias: if c.qkv_bias {
+                let bias =
+                    |part, len| weights.norm(source, &format!("blk.{layer}.attn_{part}.bias"), len);
+                Some([bias("q", q)?, bias("k", kv)?, bias("v", kv)?])
+            } else {
+                None
+            },
+            attention_norm: weights.norm(source, &name("attn_norm"), c.dim)?,
+            ffn_norm: weights.norm(source, &name("ffn_norm"), c.dim)?,
+            q: project("attn_q", c.dim, q)?,
+            k: project("attn_k", c.dim, kv)?,
+            v: project("attn_v", c.dim, kv)?,
+            output: project("attn_output", q, c.dim)?,
+            ffn: if c.experts > 0 {
+                let experts = |part| weights.experts(&name(part), c.dim, c.hidden, c.experts);
+                let down = weights.experts(&name("ffn_down_exps"), c.hidden, c.dim, c.experts)?;
+                let gates = experts("ffn_gate_exps")?.into_iter();
+                let ups = experts("ffn_up_exps")?.into_iter();
+                Ffn::Experts {
+                    router: Box::new(project("ffn_gate_inp", c.dim, c.experts)?),
+                    experts: gates
+                        .zip(ups)
+                        .zip(down)
+                        .map(|((g, u), d)| [g, u, d])
+                        .collect(),
+                    used: c.experts_used,
+                }
+            } else {
+                Ffn::Dense(Box::new([
+                    project("ffn_gate", c.dim, c.hidden)?,
+                    project("ffn_up", c.dim, c.hidden)?,
+                    project("ffn_down", c.hidden, c.dim)?,
+                ]))
+            },
+            cache: KvCache::new(kv, capacity),
+        })
+    }
+
+    /// Apply attention and the feed-forward block, each with a residual,
+    /// to a chunk of positions starting at absolute position `pos`.
+    pub(crate) fn forward(
+        &mut self,
+        runtime: &mut Runtime,
+        c: &Config,
+        x: &mut [Vec<f32>],
+        pos: usize,
+    ) -> Result<()> {
+        self.attend(runtime, c, x, pos)?;
+        let norm: Vec<_> = x
+            .iter()
+            .map(|v| rms_norm(v, &self.ffn_norm, c.eps))
+            .collect();
+        let output = match &mut self.ffn {
+            Ffn::Dense(projections) => swiglu_ffn(runtime, projections, &norm)?,
+            Ffn::Experts {
+                router,
+                experts,
+                used,
+            } => mixture(runtime, router, experts, *used, &norm, c.dim)?,
+        };
+        add_residual(x, output);
+        Ok(())
+    }
+
+    fn attend(
+        &mut self,
+        runtime: &mut Runtime,
+        c: &Config,
+        x: &mut [Vec<f32>],
+        pos: usize,
+    ) -> Result<()> {
+        let norm: Vec<_> = x
+            .iter()
+            .map(|v| rms_norm(v, &self.attention_norm, c.eps))
+            .collect();
+        let mut qkv = apply_shared(runtime, &mut [&mut self.q, &mut self.k, &mut self.v], &norm)?;
+        if let Some(biases) = &self.qkv_bias {
+            for (outputs, bias) in qkv.iter_mut().zip(biases) {
+                for output in outputs {
+                    for (o, b) in output.iter_mut().zip(bias) {
+                        *o += b;
+                    }
+                }
+            }
+        }
+        let values = qkv.pop().unwrap();
+        let mut keys = qkv.pop().unwrap();
+        let mut queries = qkv.pop().unwrap();
+        // Append the whole chunk first. Each position still attends to
+        // exactly its own causal prefix, including across chunks.
+        for i in 0..x.len() {
+            if let Some((q, k)) = &self.qk_norm {
+                rms_norm_heads(&mut queries[i], q, c.eps);
+                rms_norm_heads(&mut keys[i], k, c.eps);
+            }
+            for heads in [&mut queries[i], &mut keys[i]] {
+                rotate(
+                    heads,
+                    c.width,
+                    pos + i,
+                    &c.frequencies,
+                    c.magnitude,
+                    c.rope_layout,
+                );
+            }
+            self.cache.append(&keys[i], &values[i]);
+        }
+        let attended = attention(runtime.pool.as_mut(), &self.cache, queries, pos, c);
+        add_residual(x, self.output.apply(runtime, &attended)?);
+        Ok(())
+    }
+}
+
+/// Route each position to its weighted top experts. Positions are grouped
+/// by expert so each selected expert runs once per chunk, in index order,
+/// after all of them are loaded concurrently.
+fn mixture(
+    runtime: &mut Runtime,
+    router: &mut Projection<'_>,
+    experts: &mut [[Projection<'_>; 3]],
+    used: usize,
+    norm: &[Vec<f32>],
+    dim: usize,
+) -> Result<Vec<Vec<f32>>> {
+    let logits = router.apply(runtime, norm)?;
+    let mut routes = vec![Vec::new(); experts.len()];
+    for (position, scores) in logits.iter().enumerate() {
+        for (expert, weight) in math::route(scores, used) {
+            routes[expert].push((position, weight));
+        }
+    }
+    let spans: Vec<_> = experts
+        .iter()
+        .zip(&routes)
+        .filter(|(_, route)| !route.is_empty())
+        .flat_map(|(projections, _)| projections.iter().map(Projection::span))
+        .collect();
+    weights::admit(runtime, &spans)?;
+    let mut output = vec![vec![0.0; dim]; norm.len()];
+    for (projections, route) in experts.iter_mut().zip(&routes) {
+        if route.is_empty() {
+            continue;
+        }
+        let inputs: Vec<_> = route.iter().map(|&(p, _)| norm[p].clone()).collect();
+        let results = swiglu_ffn(runtime, projections, &inputs)?;
+        for (&(position, weight), result) in route.iter().zip(results) {
+            for (o, r) in output[position].iter_mut().zip(result) {
+                *o += weight * r;
+            }
+        }
+    }
+    Ok(output)
+}
+
+/// Minimum multiply-adds before attention is split across the pool.
+const PARALLEL_ATTENTION: usize = 1 << 16;
+
+/// Attend every position of a chunk starting at absolute position `pos`.
+fn attention(
+    pool: Option<&mut CpuPool>,
+    cache: &KvCache,
+    queries: Vec<Vec<f32>>,
+    pos: usize,
+    c: &Config,
+) -> Vec<Vec<f32>> {
+    let scales: Vec<_> = (0..queries.len())
+        .map(|i| c.attention_scale(pos + i))
+        .collect();
+    math::attend_batch(
+        pool,
+        cache,
+        queries,
+        pos,
+        c.width,
+        scales,
+        PARALLEL_ATTENTION,
+    )
+}
+
+/// Gate, up and down projections with a SwiGLU between them.
+fn swiglu_ffn(
+    runtime: &mut Runtime,
+    [gate, up, down]: &mut [Projection<'_>; 3],
+    x: &[Vec<f32>],
+) -> Result<Vec<Vec<f32>>> {
+    let mut ffn = apply_shared(runtime, &mut [gate, up], x)?;
+    let up = ffn.pop().unwrap();
+    let mut gate = ffn.pop().unwrap();
+    for (g, up) in gate.iter_mut().zip(up) {
+        swiglu(g, &up);
+    }
+    down.apply(runtime, &gate)
+}
+
+fn add_residual(x: &mut [Vec<f32>], deltas: Vec<Vec<f32>>) {
+    for (row, delta) in x.iter_mut().zip(deltas) {
+        for (value, update) in row.iter_mut().zip(delta) {
+            *value += update;
+        }
+    }
+}

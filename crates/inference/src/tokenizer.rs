@@ -1,0 +1,200 @@
+//! Tekken and Qwen2 pre-tokenization with ranked byte-pair merges from a GPT-2 GGUF.
+use regex::Regex;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap};
+use std::sync::LazyLock;
+
+// Keep word case boundaries, digits, punctuation, and line breaks separate.
+// The final whitespace alternative's negative lookahead is handled in encode.
+static TEKKEN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^(?:[^\r\n\p{L}\p{N}]?(?:",
+        r"[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+|",
+        r"[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+)|",
+        r"\p{N}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|(?P<spaces>\s+))"
+    ))
+    .expect("valid Tekken expression")
+});
+
+// Qwen2 and Qwen3 keep mixed-case words together and split off contractions.
+static QWEN2: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^(?:(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|",
+        r"\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|(?P<spaces>\s+))"
+    ))
+    .expect("valid Qwen2 expression")
+});
+
+// GGUF maps bytes outside the printable ranges onto consecutive characters
+// starting at U+0100. A single token can end inside a UTF-8 code point.
+fn byte(symbol: char) -> Result<u8, String> {
+    let n = symbol as u32;
+    Ok(match n {
+        33..=126 | 161..=172 | 174..=255 => n as u8,
+        256..=288 => (n - 256) as u8,
+        289..=322 => (n - 289 + 127) as u8,
+        323 => 173,
+        _ => return Err(format!("invalid GPT-2 byte symbol {symbol:?}")),
+    })
+}
+
+struct Node {
+    id: u32,
+    prev: usize,
+    next: usize,
+}
+
+#[derive(Debug)]
+pub struct Tokenizer {
+    pieces: &'static Regex,
+    bytes: Vec<Vec<u8>>,
+    single: [Option<u32>; 256],
+    pairs: HashMap<(u32, u32), (usize, u32)>,
+}
+
+impl Tokenizer {
+    /// Use the Tekken pre-tokenizer.
+    pub fn new(tokens: Vec<String>, merges: Vec<String>) -> Result<Self, String> {
+        Self::with_pieces(tokens, merges, &TEKKEN)
+    }
+
+    /// Use the Qwen2 pre-tokenizer, also used by Qwen3.
+    pub fn new_qwen2(tokens: Vec<String>, merges: Vec<String>) -> Result<Self, String> {
+        Self::with_pieces(tokens, merges, &QWEN2)
+    }
+
+    // Vocabulary order determines token IDs. Merge order determines priority.
+    fn with_pieces(
+        tokens: Vec<String>,
+        merges: Vec<String>,
+        pieces: &'static Regex,
+    ) -> Result<Self, String> {
+        if tokens.is_empty() {
+            return Err("empty vocabulary".into());
+        }
+        let mut ids = HashMap::with_capacity(tokens.len());
+        let mut single = [None; 256];
+        let mut bytes = Vec::with_capacity(tokens.len());
+        for (i, token) in tokens.iter().enumerate() {
+            let id = i as u32;
+            if token.is_empty() || id as usize != i || ids.insert(token.as_str(), id).is_some() {
+                return Err("invalid or duplicate vocabulary entry".into());
+            }
+            let raw = token.chars().map(byte).collect::<Result<Vec<_>, _>>()?;
+            if let [b] = raw.as_slice() {
+                single[usize::from(*b)] = Some(id);
+            }
+            bytes.push(raw);
+        }
+
+        let mut pairs = HashMap::with_capacity(merges.len());
+        let lookup = |s: &str| {
+            ids.get(s)
+                .copied()
+                .ok_or_else(|| format!("unknown BPE symbol {s:?}"))
+        };
+        for (rank, item) in merges.iter().enumerate() {
+            let (left, right) = item.split_once(' ').ok_or("malformed BPE merge")?;
+            let key = (lookup(left)?, lookup(right)?);
+            let id = lookup(&format!("{left}{right}"))?;
+            if pairs.insert(key, (rank, id)).is_some() {
+                return Err("duplicate BPE merge".into());
+            }
+        }
+        Ok(Self {
+            pieces,
+            bytes,
+            single,
+            pairs,
+        })
+    }
+
+    /// Encode ordinary text. The caller supplies any BOS or instruction IDs.
+    pub fn encode(&self, mut text: &str) -> Result<Vec<u32>, String> {
+        let mut ids = Vec::new();
+        while !text.is_empty() {
+            let piece = self.pieces.captures(text).ok_or("unrecognized BPE input")?;
+            let mut end = piece[0].len();
+            if end < text.len() && piece.name("spaces").is_some() {
+                // In a run of spaces before a word, keep the last space with it.
+                let last = piece[0].chars().next_back().unwrap().len_utf8();
+                if last < end {
+                    end -= last;
+                }
+            }
+            self.merge(&text.as_bytes()[..end], &mut ids)?;
+            text = &text[end..];
+        }
+        Ok(ids)
+    }
+
+    fn merge(&self, raw: &[u8], ids: &mut Vec<u32>) -> Result<(), String> {
+        // Linked indices avoid shifting a whole word on each merge. The heap
+        // breaks equal ranks left to right, and stale candidates are skipped.
+        let mut nodes = Vec::with_capacity(raw.len());
+        for (i, &b) in raw.iter().enumerate() {
+            let id = self.single[usize::from(b)].ok_or_else(|| format!("missing byte {b}"))?;
+            nodes.push(Node {
+                id,
+                prev: i.saturating_sub(1),
+                next: i + 1,
+            });
+        }
+        let mut queue = BinaryHeap::new();
+        let rank_at = |nodes: &[Node], i: usize| {
+            let left = &nodes[i];
+            self.pairs
+                .get(&(left.id, nodes.get(left.next)?.id))
+                .copied()
+        };
+        for i in 0..nodes.len() {
+            if let Some((rank, _)) = rank_at(&nodes, i) {
+                queue.push(Reverse((rank, i)));
+            }
+        }
+        while let Some(Reverse((rank, i))) = queue.pop() {
+            let Some((current, id)) = rank_at(&nodes, i) else {
+                continue;
+            };
+            if rank != current {
+                continue;
+            }
+            let prev = nodes[i].prev;
+            let right = nodes[i].next;
+            let next = nodes[right].next;
+            nodes[i] = Node { id, prev, next };
+            nodes[right].next = nodes.len();
+            if next < nodes.len() {
+                nodes[next].prev = i;
+            }
+            if prev != i
+                && let Some((r, _)) = rank_at(&nodes, prev)
+            {
+                queue.push(Reverse((r, prev)));
+            }
+            if let Some((r, _)) = rank_at(&nodes, i) {
+                queue.push(Reverse((r, i)));
+            }
+        }
+        let mut i = 0;
+        while i < nodes.len() {
+            ids.push(nodes[i].id);
+            i = nodes[i].next;
+        }
+        Ok(())
+    }
+
+    /// Concatenate bytes before UTF-8 conversion. A truncated final code point
+    /// is shown as a replacement character.
+    pub fn decode(&self, ids: &[u32]) -> Result<String, String> {
+        let mut out = Vec::new();
+        for &id in ids {
+            let token = self
+                .bytes
+                .get(id as usize)
+                .ok_or_else(|| format!("unknown token ID {id}"))?;
+            out.extend_from_slice(token);
+        }
+        Ok(String::from_utf8_lossy(&out).into_owned())
+    }
+}

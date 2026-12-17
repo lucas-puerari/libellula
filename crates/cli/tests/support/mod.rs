@@ -1,0 +1,354 @@
+use std::io::Write;
+use tempfile::NamedTempFile;
+
+fn string(out: &mut Vec<u8>, s: &str) {
+    out.extend((s.len() as u64).to_le_bytes());
+    out.extend(s.as_bytes());
+}
+
+#[derive(Default)]
+struct Fixture {
+    meta: Vec<u8>,
+    entries: u64,
+    index: Vec<u8>,
+    count: u64,
+    data: Vec<u8>,
+}
+
+impl Fixture {
+    fn key(&mut self, name: &str, typ: u32) {
+        self.entries += 1;
+        string(&mut self.meta, name);
+        self.meta.extend(typ.to_le_bytes());
+    }
+    fn text(&mut self, key: &str, value: &str) {
+        self.key(key, 8);
+        string(&mut self.meta, value);
+    }
+    fn tensor(&mut self, name: &str, dims: &[u64], dtype: u32, values: &[f32]) {
+        self.count += 1;
+        self.data.resize(self.data.len().next_multiple_of(32), 0);
+        string(&mut self.index, name);
+        self.index.extend((dims.len() as u32).to_le_bytes());
+        for d in dims {
+            self.index.extend(d.to_le_bytes());
+        }
+        self.index.extend(dtype.to_le_bytes());
+        self.index.extend((self.data.len() as u64).to_le_bytes());
+        self.data
+            .extend(values.iter().flat_map(|x| x.to_le_bytes()));
+    }
+    fn save(self) -> NamedTempFile {
+        let mut bytes = b"GGUF".to_vec();
+        bytes.extend(3u32.to_le_bytes());
+        bytes.extend(self.count.to_le_bytes());
+        bytes.extend(self.entries.to_le_bytes());
+        bytes.extend(self.meta);
+        bytes.extend(self.index);
+        bytes.resize(bytes.len().next_multiple_of(32), 0);
+        bytes.extend(self.data);
+        let mut file = NamedTempFile::new().unwrap();
+        file.write_all(&bytes).unwrap();
+        file
+    }
+}
+
+// One layer with two query heads and one KV head. One-hot embeddings
+// make the output projection a deterministic transition a -> b -> c -> EOS.
+pub fn model(case: &str) -> NamedTempFile {
+    if let Some(variant) = case.strip_prefix("qwen3:") {
+        return qwen(variant, "qwen3");
+    }
+    if let Some(variant) = case.strip_prefix("qwen2:") {
+        return qwen(variant, "qwen2");
+    }
+    if let Some(variant) = case.strip_prefix("qwen3moe:") {
+        return qwen(variant, "qwen3moe");
+    }
+    let mut m = Fixture::default();
+    let arch = match case {
+        "arch" => "unknown",
+        "yarn" => "mistral3",
+        _ => "llama",
+    };
+    m.text("general.architecture", arch);
+    for (name, value) in [
+        ("block_count", 1u32),
+        ("context_length", 16),
+        ("embedding_length", 4),
+        ("feed_forward_length", 256),
+        ("attention.head_count", 2),
+        ("attention.head_count_kv", 1),
+    ] {
+        m.key(&format!("{arch}.{name}"), 4);
+        m.meta.extend(value.to_le_bytes());
+    }
+    m.key(&format!("{arch}.attention.layer_norm_rms_epsilon"), 6);
+    m.meta
+        .extend(if case == "eps" { 0f32 } else { 1e-5f32 }.to_le_bytes());
+    if matches!(case, "yarn" | "factor" | "scaling") {
+        m.text(
+            &format!("{arch}.rope.scaling.type"),
+            if case == "scaling" { "bad" } else { "yarn" },
+        );
+        m.key(&format!("{arch}.rope.scaling.factor"), 6);
+        m.meta
+            .extend(if case == "factor" { 0f32 } else { 2f32 }.to_le_bytes());
+    }
+    m.text(
+        "tokenizer.ggml.pre",
+        if case == "pre" { "unknown" } else { "tekken" },
+    );
+    m.text("tokenizer.ggml.model", "gpt2");
+    m.key("tokenizer.ggml.add_bos_token", 7);
+    m.meta.push(u8::from(case != "no_bos"));
+    m.key("tokenizer.ggml.bos_token_id", 4);
+    m.meta.extend(0u32.to_le_bytes());
+    m.key("tokenizer.ggml.eos_token_id", 4);
+    m.meta.extend(3u32.to_le_bytes());
+    m.key("tokenizer.ggml.tokens", 9);
+    m.meta.extend(8u32.to_le_bytes());
+    m.meta.extend(4u64.to_le_bytes());
+    for name in ["a", "b", "c", "</s>"] {
+        string(&mut m.meta, name);
+    }
+    let identity = [
+        1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+    ];
+    m.tensor(
+        "token_embd.weight",
+        &[4, 4],
+        // Q4_1, which Libellula does not decode.
+        if case == "embedding" { 3 } else { 0 },
+        &identity,
+    );
+    if !matches!(case, "attention" | "ffn" | "tied") {
+        let mut transition = identity;
+        transition.rotate_right(4);
+        m.tensor("output.weight", &[4, 4], 0, &transition);
+    }
+    let norm = if case == "nan" { f32::NAN } else { 1. };
+    m.tensor(
+        "output_norm.weight",
+        &[4],
+        u32::from(case == "norm"),
+        &[norm; 4],
+    );
+    m.tensor("blk.0.attn_norm.weight", &[4], 0, &[1.; 4]);
+    m.tensor("blk.0.ffn_norm.weight", &[4], 0, &[1.; 4]);
+    m.tensor(
+        if case == "missing" {
+            "other"
+        } else {
+            "blk.0.attn_q.weight"
+        },
+        &[4, 4],
+        0,
+        &[0.; 16],
+    );
+    m.tensor(
+        "blk.0.attn_k.weight",
+        &[4, if case == "shape" { 1 } else { 2 }],
+        0,
+        &[0.; 8],
+    );
+    let mut v = [0.; 8];
+    let mut out = [0.; 16];
+    if case == "attention" {
+        v[0] = 1.;
+        out[8] = 2.;
+    }
+    m.tensor("blk.0.attn_v.weight", &[4, 2], 0, &v);
+    m.tensor("blk.0.attn_output.weight", &[4, 4], 0, &out);
+    let mut up = [0.; 1024];
+    let mut down = [0.; 1024];
+    if case == "ffn" {
+        up[0] = 1.;
+        down[256] = 1.;
+    }
+    m.tensor("blk.0.ffn_up.weight", &[4, 256], 0, &up);
+    m.tensor("blk.0.ffn_gate.weight", &[4, 256], 0, &up);
+    if case != "count" {
+        let dtype = match case {
+            "q4_0" => 2,
+            "q4_k" => 12,
+            "q6_k" => 14,
+            "q5_0" => 6,
+            "q8_0" => 8,
+            "q5_k" => 13,
+            _ => 0,
+        };
+        m.tensor("blk.0.ffn_down.weight", &[256, 4], dtype, &down);
+    }
+    m.save()
+}
+
+// A tied-output dense Qwen3 decoder. Two query heads of width four share
+// one KV head. As in Qwen3-0.6B the query projection is twice the model width.
+// The Qwen2 variant has projection biases instead of query and key norms.
+fn qwen(case: &str, arch: &str) -> NamedTempFile {
+    let mut m = Fixture::default();
+    m.text("general.architecture", arch);
+    for (name, value) in [
+        ("block_count", 1u32),
+        ("context_length", 16),
+        ("embedding_length", 4),
+        ("feed_forward_length", 12),
+        ("attention.head_count", 2),
+        ("attention.head_count_kv", 1),
+        ("attention.key_length", 4),
+        ("attention.value_length", 4),
+    ] {
+        m.key(&format!("{arch}.{name}"), 4);
+        m.meta.extend(value.to_le_bytes());
+    }
+    if arch == "qwen3moe" {
+        let used = if case == "experts" { 5u32 } else { 2 };
+        for (name, value) in [
+            ("expert_count", 4u32),
+            ("expert_used_count", used),
+            ("expert_feed_forward_length", 4),
+        ] {
+            m.key(&format!("{arch}.{name}"), 4);
+            m.meta.extend(value.to_le_bytes());
+        }
+    }
+    for (name, value) in [
+        ("rope.freq_base", 1_000_000_f32),
+        ("attention.layer_norm_rms_epsilon", 1e-6),
+    ] {
+        m.key(&format!("{arch}.{name}"), 6);
+        m.meta.extend(value.to_le_bytes());
+    }
+    m.text(
+        "tokenizer.ggml.pre",
+        if case == "pre" { "unknown" } else { "qwen2" },
+    );
+    m.text(
+        "tokenizer.ggml.model",
+        if case == "model" { "llama" } else { "gpt2" },
+    );
+    m.key("tokenizer.ggml.add_bos_token", 7);
+    m.meta.push(0);
+    m.key("tokenizer.ggml.eos_token_id", 4);
+    m.meta.extend(5u32.to_le_bytes());
+    let vocab = ["a", "b", "c", "B", "aB", "<|im_end|>"];
+    let tokens = if case == "vocab" {
+        &vocab[..5]
+    } else {
+        &vocab[..]
+    };
+    for (name, words) in [("tokens", tokens), ("merges", &["a B"][..])] {
+        m.key(&format!("tokenizer.ggml.{name}"), 9);
+        m.meta.extend(8u32.to_le_bytes());
+        m.meta.extend((words.len() as u64).to_le_bytes());
+        for word in words {
+            string(&mut m.meta, word);
+        }
+    }
+
+    let mut embeddings = [0.; 24];
+    for (i, id) in [0, 1, 2, 4].into_iter().enumerate() {
+        embeddings[id * 4 + i] = 1.;
+    }
+    m.tensor("token_embd.weight", &[4, 6], 0, &embeddings);
+    for name in [
+        "output_norm.weight",
+        "blk.0.attn_norm.weight",
+        "blk.0.ffn_norm.weight",
+    ] {
+        m.tensor(name, &[4], 0, &[1.; 4]);
+    }
+    if arch == "qwen2" {
+        // All projection weights are zero, so every value equals the V bias.
+        // The output maps its channel 2 onto 'c'; without the bias the
+        // residual alone repeats the last token.
+        for (part, len) in [("q", 8), ("k", 4), ("v", 4)] {
+            if case == format!("missing_{part}") {
+                continue;
+            }
+            let mut bias = vec![0.25; len];
+            if part == "v" {
+                bias = vec![0., 0., 1., 0.];
+            }
+            let len = if case == format!("shape_{part}") {
+                len + 1
+            } else {
+                len
+            };
+            bias.resize(len, 0.);
+            m.tensor(&format!("blk.0.attn_{part}.bias"), &[len as u64], 0, &bias);
+        }
+        let mut out = [0.; 32];
+        out[2 * 8 + 2] = 2.;
+        m.tensor("blk.0.attn_q.weight", &[4, 8], 0, &[0.; 32]);
+        m.tensor("blk.0.attn_k.weight", &[4, 4], 0, &[0.; 16]);
+        m.tensor("blk.0.attn_v.weight", &[4, 4], 0, &[0.; 16]);
+        m.tensor("blk.0.attn_output.weight", &[8, 4], 0, &out);
+        m.tensor("blk.0.ffn_gate.weight", &[4, 12], 0, &[0.; 48]);
+        m.tensor("blk.0.ffn_up.weight", &[4, 12], 0, &[0.; 48]);
+        m.tensor("blk.0.ffn_down.weight", &[12, 4], 0, &[0.; 48]);
+        return m.save();
+    }
+    for (part, scales) in [("q", [1.5, 1., 0.25, 1.]), ("k", [0.25, 1., 1.5, 1.])] {
+        if case == format!("missing_{part}") {
+            continue;
+        }
+        let name = format!("blk.0.attn_{part}_norm.weight");
+        if case == format!("shape_{part}") {
+            m.tensor(&name, &[8], 0, &[1.; 8]);
+        } else {
+            m.tensor(&name, &[4], 0, &scales);
+        }
+    }
+
+    if arch == "qwen3moe" {
+        // Attention is zero. For 'a' the normalized input is 2 in channel 0,
+        // so router logits are [0, 0, 10, 8]: experts 2 and 3 with weights
+        // 0.88 and 0.12. Each expert's first hidden unit is silu(2) * 2.
+        // Expert 2 writes it to 'c', expert 3 three times as much to 'b'.
+        // Correct weights pick 'c'; equal weights would pick 'b' and wrong
+        // experts leave 'a'. For 'b' all logits tie, so experts 0 and 1,
+        // which write nothing, are chosen.
+        m.tensor("blk.0.attn_q.weight", &[4, 8], 0, &[0.; 32]);
+        m.tensor("blk.0.attn_k.weight", &[4, 4], 0, &[0.; 16]);
+        m.tensor("blk.0.attn_v.weight", &[4, 4], 0, &[0.; 16]);
+        m.tensor("blk.0.attn_output.weight", &[8, 4], 0, &[0.; 32]);
+        let mut router = [0.; 16];
+        router[2 * 4] = 5.;
+        router[3 * 4] = 4.;
+        m.tensor("blk.0.ffn_gate_inp.weight", &[4, 4], 0, &router);
+        let mut gate = [0.; 64];
+        for e in 0..4 {
+            gate[e * 16] = 1.;
+        }
+        let rows = if case == "shape_exps" { 3 } else { 4 };
+        m.tensor("blk.0.ffn_gate_exps.weight", &[4, 4, 4], 0, &gate);
+        m.tensor("blk.0.ffn_up_exps.weight", &[4, rows, 4], 0, &gate);
+        let mut down = [0.; 64];
+        down[2 * 16 + 2 * 4] = 1.;
+        down[3 * 16 + 4] = 3.;
+        m.tensor("blk.0.ffn_down_exps.weight", &[4, 4, 4], 0, &down);
+        return m.save();
+    }
+
+    // Only the small second query contributes to the output. A single
+    // normalization across the full projection leaves it too small.
+    let mut q = [0.; 32];
+    q[1] = 1.;
+    q[4 * 4 + 1] = 0.02;
+    let mut k = [0.; 16];
+    k[2 * 4] = 0.02;
+    let mut v = [0.; 16];
+    v[0] = 1.;
+    let mut out = [0.; 32];
+    out[2 * 8 + 4] = 0.525;
+    m.tensor("blk.0.attn_q.weight", &[4, 8], 0, &q);
+    m.tensor("blk.0.attn_k.weight", &[4, 4], 0, &k);
+    m.tensor("blk.0.attn_v.weight", &[4, 4], 0, &v);
+    m.tensor("blk.0.attn_output.weight", &[8, 4], 0, &out);
+    m.tensor("blk.0.ffn_gate.weight", &[4, 12], 0, &[0.; 48]);
+    m.tensor("blk.0.ffn_up.weight", &[4, 12], 0, &[0.; 48]);
+    m.tensor("blk.0.ffn_down.weight", &[12, 4], 0, &[0.; 48]);
+    m.save()
+}
