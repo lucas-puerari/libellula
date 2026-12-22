@@ -123,7 +123,7 @@ fn qwen3moe_routes_each_position_to_its_weighted_top_experts() {
     };
     let out = benchmark(&[]);
     assert!(out.contains("Execution pool | prefill batch 2"), "{out}");
-    assert!(out.contains("Weight cache lfu"), "{out}");
+    assert!(out.contains("Weight cache adaptive"), "{out}");
     let out = benchmark(&["--cache-policy", "pinned", "--prefill-batch", "1"]);
     assert!(
         out.contains("prefill batch 1") && out.contains("Weight cache pinned"),

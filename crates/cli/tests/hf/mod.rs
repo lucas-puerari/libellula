@@ -217,7 +217,7 @@ pub fn uses_expert_defaults(model: &Path) {
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(out.status.success(), "{text}");
     assert!(text.contains("Execution pool | prefill batch 2"), "{text}");
-    assert!(text.contains("Weight cache lfu"), "{text}");
+    assert!(text.contains("Weight cache adaptive"), "{text}");
 }
 
 fn line<'a>(text: &'a str, prefix: &str) -> &'a str {

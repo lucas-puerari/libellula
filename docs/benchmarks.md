@@ -10,10 +10,10 @@ With `--memory 8GiB` and the default cache policy (the Muse Glimmer row comes fr
 | Gemma 4 31B Q4_K_M | dense | 17.1 GiB | 8.6 s | 0.24 tokens/s | 7.9 GiB |
 | Qwen3 32B Q4_K_M | dense | 18.4 GiB | 7.9 s | 0.28 tokens/s | 7.3 GiB |
 | Muse Glimmer 1.5 30B BF16 | dense | 51.9 GiB | 50.9 s | 0.061 tokens/s | 6.4 GiB |
-| Gemma 4 26B A4B Q4_K_M | mixture of experts | 15.8 GiB | 3.5 s | 7.48 tokens/s | 7.5 GiB |
-| Qwen3 30B A3B Q4_K_M | mixture of experts | 17.3 GiB | 1.7 s | 12.1 tokens/s | 7.5 GiB |
-| Qwen4 35B A3B Q6_K | mixture of experts | 49.7 GiB | 3.5 s | 7.00 tokens/s | 7.7 GiB |
-| GLM-4.5-Air Q4_K_M | mixture of experts | 68.0 GiB | 15.7 s | 0.31 tokens/s | 7.8 GiB |
+| Gemma 4 26B A4B Q4_K_M | mixture of experts | 15.8 GiB | 3.8 s | 6.89 tokens/s | 7.0 GiB |
+| Qwen3 30B A3B Q4_K_M | mixture of experts | 17.3 GiB | 2.6 s | 12.4 tokens/s | 7.0 GiB |
+| Qwen4 35B A3B Q6_K | mixture of experts | 49.7 GiB | 4.0 s | 6.49 tokens/s | 6.9 GiB |
+| GLM-4.5-Air Q4_K_M | mixture of experts | 68.0 GiB | 15.8 s | 0.70 tokens/s | 7.3 GiB |
 
 ## Models
 
@@ -70,10 +70,12 @@ The comparison runs these commands for `4GiB`, `8GiB` and `12GiB`, with 1 GiB le
 # Dense; Gemma 4 31B and Qwen3 32B generate 8 tokens, Ministral 3 32.
 libellula benchmark inference "$MODEL" --prompt "$PROMPT" --max-tokens 8 \
   --memory 8GiB --cache 7GiB --cache-policy pinned --threads 8 --prefill-batch 64 --prefetch --q8 --csv
-# Mixture of experts, with the policies lfu (the default) and adaptive.
+# Mixture of experts, with the policies adaptive (the default) and lfu.
 libellula benchmark inference "$MODEL" --prompt "$PROMPT" --max-tokens 32 \
-  --memory 8GiB --cache 7GiB --cache-policy lfu --threads 8 --prefill-batch 512 --q8 --csv
+  --memory 8GiB --cache 7GiB --cache-policy adaptive --threads 8 --prefill-batch 512 --q8 --csv
 ```
+
+The commits above still defaulted to `lfu` for mixture of experts. Every run names its policy, so the change of default does not affect the results.
 
 The tables of the detailed sections change one option of these commands:
 
@@ -127,7 +129,7 @@ TTFT is the time to the first token, setup included. Decode is the rate of the t
 Each model generated the same tokens in every configuration.
 
 - **Mixture of experts and dense models of similar size** differ by more than an order of magnitude: a token uses a few experts of the first and every weight of the second.
-- **The default `lfu`** never hits on Gemma 4 and Qwen4 at 4GiB, nor on GLM-4.5-Air at 4GiB and 8GiB, where one token cycles through more weights than the cache holds. `adaptive` is 2.7 and 3.0 times faster on the first two, and 1.4 and 2.3 times on GLM-4.5-Air. At 8GiB `lfu` is about 8% faster on Gemma 4 and Qwen4. On Qwen3 the two are within the noise.
+- **`lfu`** never hits on Gemma 4 and Qwen4 at 4GiB, nor on GLM-4.5-Air at 4GiB and 8GiB, where one token cycles through more weights than the cache holds. `adaptive` is 2.7 and 3.0 times faster on the first two, and 1.4 and 2.3 times on GLM-4.5-Air. At 8GiB `lfu` is about 8% faster on Gemma 4 and Qwen4. This is why `adaptive` is the default. On Qwen3 the two are within the noise.
 - **More memory does not speed up the dense models of 17 to 18 GiB**, although they read about half as much. Their files are smaller than the RAM, so repeated reads may come from the OS page cache, and a smaller budget leaves it more room. The same may be why Qwen3 30B A3B is not slower at 4GiB. The runs do not measure how much came from that cache, so this is a likely cause, not a verified one.
 - **GLM-4.5-Air was slower with 12GiB** than with less, although it read less. Its runs varied more than the others, with 9 to 13 GB of swap in use, so memory pressure is a possible cause; the runs do not establish it.
 
@@ -193,7 +195,7 @@ With the short prompt, every `--q8` configuration generated the same 32 tokens. 
 | 8GiB | 7GiB | `adaptive` | 4.1 s | 5.23 tokens/s | 12.1 GiB | 6.6 GiB |
 | 12GiB | 11GiB | `lfu` | 3.6 s | 6.57 tokens/s | 9.4 GiB | 7.6 GiB |
 
-With 3 GiB of cache or less, the default `lfu` never hits: each token cycles through more weights than the cache holds and evicts the ones the next token needs. `adaptive` keeps part of them, and at 4GiB reads 4.6 times less and decodes 2.9 times faster. From 7 GiB of cache the experts this prompt uses mostly fit, and more memory changes little.
+With 3 GiB of cache or less, `lfu` never hits: each token cycles through more weights than the cache holds and evicts the ones the next token needs. `adaptive` keeps part of them, and at 4GiB reads 4.6 times less and decodes 2.9 times faster. From 7 GiB of cache the experts this prompt uses mostly fit, and more memory changes little.
 
 Peak RSS can exceed `--memory`, which does not cover the tokenizer and metadata.
 

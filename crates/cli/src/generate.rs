@@ -78,10 +78,11 @@ pub fn run(
     }
 
     let start = Instant::now();
-    // A pinned cache keeps whichever experts the first tokens used, and short
-    // prompt chunks reread most experts. Explicit options always win.
+    // A pinned cache keeps whichever experts the first tokens used, and one
+    // that always admits never hits when a token needs more than it holds.
+    // Short prompt chunks reread most experts. Explicit options always win.
     if (policy.is_none() || batch.is_none()) && has_experts(path) {
-        policy.get_or_insert(CachePolicy::Lfu);
+        policy.get_or_insert(CachePolicy::Adaptive);
         batch.get_or_insert(libellula_cpu::MAX_BATCH);
     }
     options.cache_policy = policy.unwrap_or(CachePolicy::Pinned);

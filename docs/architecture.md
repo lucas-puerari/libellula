@@ -72,7 +72,7 @@ A `qwen3moe` layer replaces the dense block with a router and `expert_count` exp
 
 GGUF and MLX store each layer's experts as three 3D tensors; Hugging Face stores every expert matrix apart, and Libellula reads them as one 3D tensor through a virtual concatenation; ONNX holds them in a `QMoE` node, gate and up fused with their rows interleaved. A `qwen3_moe` config must route like this: `norm_topk_prob` true, every layer sparse. Libellula treats every expert matrix as its own cache entry. Qwen3-30B-A3B has 18,432 of them. A forward pass routes all positions of the prompt batch, groups positions by expert and runs each selected expert once on all its positions. Before computing, the cache admits all missing selected matrices under its policy and reads them in parallel. Matrices admitted together never evict each other.
 
-Only a few experts run per token, so a cache much smaller than the file can hold the experts a prompt keeps using. Large prompt batches matter more than for dense models, because a long prompt reaches most experts in every batch. For a model with experts, in any format, Libellula therefore defaults to `lfu` and a prompt batch of 512 unless you set them.
+Only a few experts run per token, so a cache much smaller than the file can hold the experts a prompt keeps using. Large prompt batches matter more than for dense models, because a long prompt reaches most experts in every batch. For a model with experts, in any format, Libellula therefore defaults to `adaptive` and a prompt batch of 512 unless you set them.
 
 ## Validation
 
