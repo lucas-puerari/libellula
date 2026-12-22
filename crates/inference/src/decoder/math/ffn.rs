@@ -5,6 +5,11 @@ pub(crate) fn sigmoid(x: f32) -> f32 {
     (1.0 + (-x).exp()).recip()
 }
 
+/// Sigmoid linear unit.
+pub(crate) fn silu(x: f32) -> f32 {
+    x * sigmoid(x)
+}
+
 /// Replace the gate projection with SiLU(gate) times the up projection.
 pub fn swiglu(gate: &mut [f32], up: &[f32]) {
     assert_eq!(gate.len(), up.len());

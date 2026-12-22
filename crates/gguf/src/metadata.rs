@@ -82,7 +82,8 @@ pub struct ModelMetadata {
     pub integers: HashMap<String, u32>,
     pub floats: HashMap<String, f32>,
     pub strings: HashMap<String, String>,
-    /// Boolean arrays, such as per-layer settings, as 0/1.
+    /// Boolean (0/1) and integer arrays, such as per-layer settings.
+    /// Negative values keep their 32-bit pattern.
     pub arrays: HashMap<String, Vec<u64>>,
     pub tokens: Vec<String>,
     pub merges: Vec<String>,
@@ -141,11 +142,15 @@ impl ModelMetadata {
             _ if kind == ARRAY => {
                 let item = input.read_u32::<Le>()?;
                 let count = input.read_u64::<Le>()?;
-                if item != BOOL || count > MAX_ARRAY {
+                if !matches!(item, BOOL | INT32 | UINT32 | UINT64) || count > MAX_ARRAY {
                     return skip(input, item, count, 1);
                 }
                 charge(remaining, count * size_of::<u64>() as u64)?;
-                let values = (0..count).map(|_| input.read_u8().map(u64::from));
+                let values = (0..count).map(|_| match item {
+                    BOOL => input.read_u8().map(u64::from),
+                    UINT64 => input.read_u64::<Le>(),
+                    _ => input.read_u32::<Le>().map(u64::from),
+                });
                 self.arrays.insert(key, values.collect::<io::Result<_>>()?);
             }
             _ => return skip(input, kind, 1, 0),

@@ -1,4 +1,4 @@
-//! Tekken, Qwen2 and GPT-4o pre-tokenization with ranked byte-pair merges from a GPT-2 GGUF.
+//! Tekken, Qwen2, Qwen4 and GPT-4o pre-tokenization with ranked byte-pair merges from a GPT-2 GGUF.
 use regex::Regex;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
@@ -23,6 +23,15 @@ static QWEN2: LazyLock<Regex> = LazyLock::new(|| {
         r"\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|(?P<spaces>\s+))"
     ))
     .expect("valid Qwen2 expression")
+});
+
+// Qwen4 also keeps combining marks with their word.
+static QWEN4: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^(?:(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|",
+        r"\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|(?P<spaces>\s+))"
+    ))
+    .expect("valid Qwen4 expression")
 });
 
 // GPT-4o keeps up to three digits together and contractions with their word.
@@ -84,10 +93,17 @@ impl Tokenizer {
     /// Use the GPT-4o pre-tokenizer. A piece that is itself a token is
     /// encoded as that token, whatever the merges would give.
     pub fn new_gpt4o(tokens: Vec<String>, merges: Vec<String>) -> Result<Self, String> {
-        let mut tokenizer = Self::with_pieces(tokens, merges, &GPT4O)?;
-        let words = tokenizer.bytes.iter().cloned().zip(0..);
-        tokenizer.whole = Some(words.collect());
-        Ok(tokenizer)
+        Self::with_pieces(tokens, merges, &GPT4O).map(Self::prefer_whole)
+    }
+
+    /// Use the Qwen4 pre-tokenizer, with whole tokens as for GPT-4o.
+    pub fn new_qwen4(tokens: Vec<String>, merges: Vec<String>) -> Result<Self, String> {
+        Self::with_pieces(tokens, merges, &QWEN4).map(Self::prefer_whole)
+    }
+
+    fn prefer_whole(mut self) -> Self {
+        self.whole = Some(self.bytes.iter().cloned().zip(0..).collect());
+        self
     }
 
     // Vocabulary order determines token IDs. Merge order determines priority.

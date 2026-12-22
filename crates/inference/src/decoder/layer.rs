@@ -34,7 +34,7 @@ struct Glimmer<'a> {
 /// Epsilon of Muse Glimmer's block output norms; not in the metadata.
 const POST_NORM_EPS: f32 = 1e-8;
 
-enum Ffn<'a> {
+pub(crate) enum Ffn<'a> {
     Dense(Box<[Projection<'a>; 3]>),
     /// A router and gate, up and down projections per expert.
     Experts {
@@ -42,6 +42,49 @@ enum Ffn<'a> {
         experts: Vec<[Projection<'a>; 3]>,
         used: usize,
     },
+}
+
+impl<'a> Ffn<'a> {
+    pub(crate) fn load(weights: &Weights<'a>, c: &Config, layer: usize) -> Result<Self> {
+        let name = |part: &str| format!("blk.{layer}.{part}.weight");
+        let project = |part, cols, rows| weights.projection(&name(part), cols, rows);
+        if c.experts == 0 {
+            return Ok(Self::Dense(Box::new([
+                project("ffn_gate", c.dim, c.hidden)?,
+                project("ffn_up", c.dim, c.hidden)?,
+                project("ffn_down", c.hidden, c.dim)?,
+            ])));
+        }
+        let experts = |part| weights.experts(&name(part), c.dim, c.hidden, c.experts);
+        let down = weights.experts(&name("ffn_down_exps"), c.hidden, c.dim, c.experts)?;
+        let gates = experts("ffn_gate_exps")?.into_iter();
+        let ups = experts("ffn_up_exps")?.into_iter();
+        Ok(Self::Experts {
+            router: Box::new(project("ffn_gate_inp", c.dim, c.experts)?),
+            experts: gates
+                .zip(ups)
+                .zip(down)
+                .map(|((g, u), d)| [g, u, d])
+                .collect(),
+            used: c.experts_used,
+        })
+    }
+
+    pub(crate) fn apply(
+        &mut self,
+        runtime: &mut Runtime,
+        x: &[Vec<f32>],
+        dim: usize,
+    ) -> Result<Vec<Vec<f32>>> {
+        match self {
+            Self::Dense(projections) => swiglu_ffn(runtime, projections, x),
+            Self::Experts {
+                router,
+                experts,
+                used,
+            } => mixture(runtime, router, experts, *used, x, dim),
+        }
+    }
 }
 
 impl<'a> Layer<'a> {
@@ -87,27 +130,7 @@ impl<'a> Layer<'a> {
             k: project("attn_k", c.dim, kv)?,
             v: project("attn_v", c.dim, kv)?,
             output: project("attn_output", q, c.dim)?,
-            ffn: if c.experts > 0 {
-                let experts = |part| weights.experts(&name(part), c.dim, c.hidden, c.experts);
-                let down = weights.experts(&name("ffn_down_exps"), c.hidden, c.dim, c.experts)?;
-                let gates = experts("ffn_gate_exps")?.into_iter();
-                let ups = experts("ffn_up_exps")?.into_iter();
-                Ffn::Experts {
-                    router: Box::new(project("ffn_gate_inp", c.dim, c.experts)?),
-                    experts: gates
-                        .zip(ups)
-                        .zip(down)
-                        .map(|((g, u), d)| [g, u, d])
-                        .collect(),
-                    used: c.experts_used,
-                }
-            } else {
-                Ffn::Dense(Box::new([
-                    project("ffn_gate", c.dim, c.hidden)?,
-                    project("ffn_up", c.dim, c.hidden)?,
-                    project("ffn_down", c.hidden, c.dim)?,
-                ]))
-            },
+            ffn: Ffn::load(weights, c, layer)?,
             cache: KvCache::new(kv, capacity),
             window: c.window(layer),
             rotates: c.rotates(layer),
@@ -128,14 +151,7 @@ impl<'a> Layer<'a> {
             .iter()
             .map(|v| rms_norm(v, &self.ffn_norm, c.eps))
             .collect();
-        let mut output = match &mut self.ffn {
-            Ffn::Dense(projections) => swiglu_ffn(runtime, projections, &norm)?,
-            Ffn::Experts {
-                router,
-                experts,
-                used,
-            } => mixture(runtime, router, experts, *used, &norm, c.dim)?,
-        };
+        let mut output = self.ffn.apply(runtime, &norm, c.dim)?;
         if let Some(glimmer) = &self.glimmer {
             normalize(&mut output, &glimmer.post_ffn);
         }
@@ -254,7 +270,7 @@ fn mixture(
 const PARALLEL_ATTENTION: usize = 1 << 16;
 
 /// Attend every position of a chunk starting at absolute position `pos`.
-fn attention(
+pub(crate) fn attention(
     pool: Option<&mut CpuPool>,
     cache: &KvCache,
     queries: Vec<Vec<f32>>,
@@ -278,7 +294,7 @@ fn attention(
 }
 
 /// Gate, up and down projections with a SwiGLU between them.
-fn swiglu_ffn(
+pub(crate) fn swiglu_ffn(
     runtime: &mut Runtime,
     [gate, up, down]: &mut [Projection<'_>; 3],
     x: &[Vec<f32>],

@@ -65,6 +65,9 @@ pub fn model(case: &str) -> NamedTempFile {
     if let Some(variant) = case.strip_prefix("muse-glimmer:") {
         return glimmer(variant);
     }
+    if let Some(variant) = case.strip_prefix("qwen4exp:") {
+        return hybrid(variant);
+    }
     if let Some(variant) = case.strip_prefix("qwen3moe:") {
         return qwen(variant, "qwen3moe");
     }
@@ -286,6 +289,186 @@ fn glimmer(case: &str) -> NamedTempFile {
             ("ffn_down", &[12, 8], 0., 1.),
         ] {
             tensor(&format!("blk.{layer}.{part}.weight"), dims, base, scale);
+        }
+    }
+    m.save()
+}
+
+// A Qwen4 decoder with random weights: linear attention in every layer but
+// the fourth, the n-gram embedding in the second and one prediction block.
+fn hybrid(case: &str) -> NamedTempFile {
+    let arch = "qwen4exp";
+    let mut m = Fixture::default();
+    m.text("general.architecture", arch);
+    for (name, value) in [
+        ("block_count", 6u32),
+        ("nextn_predict_layers", 1),
+        ("context_length", 128),
+        ("embedding_length", 8),
+        ("vocab_size", 8),
+        ("attention.head_count", 2),
+        ("attention.head_count_kv", 1),
+        ("attention.key_length", 8),
+        ("attention.value_length", 8),
+        ("rope.dimension_count", 4),
+        ("expert_count", 3),
+        ("expert_used_count", 2),
+        ("expert_feed_forward_length", 6),
+        ("expert_shared_feed_forward_length", 5),
+        ("ssm.conv_kernel", 4),
+        ("ssm.state_size", 4),
+        ("ssm.group_count", 1),
+        ("ssm.time_step_rank", 2),
+        ("ssm.inner_size", if case == "inner" { 12 } else { 8 }),
+        ("hyper_connection.count", 2),
+        ("hyper_connection.low_rank", 3),
+        ("attention.indexer.head_count", 1),
+        ("attention.indexer.key_length", 4),
+        ("attention.indexer.top_k", 32),
+        ("ple.ngram_size", 3),
+        ("ple.heads_per_ngram", 1),
+        ("ple.conv_kernel", 2),
+        ("ple.eos_token_id", 4),
+        ("embedding_length_per_layer_input", 4),
+    ] {
+        if case != name {
+            m.key(&format!("{arch}.{name}"), 4);
+            m.meta.extend(value.to_le_bytes());
+        }
+    }
+    for (name, value) in [
+        ("rope.freq_base", 10000f32),
+        ("attention.layer_norm_rms_epsilon", 1e-6),
+    ] {
+        m.key(&format!("{arch}.{name}"), 6);
+        m.meta.extend(value.to_le_bytes());
+    }
+    let ple_layers = if case == "layers" { &[1, 2][..] } else { &[1] };
+    for (name, kind, values) in [
+        ("rope.dimension_sections", 4u32, &[1u64, 1, 0, 0][..]),
+        ("attention.compress_ratios", 4, &[0, 0, 0, 4, 0, 4]),
+        ("attention.recurrent_layers", 7, &[1, 1, 1, 0, 1, 0]),
+        ("ple.layers", 4, ple_layers),
+        (
+            "ple.layer_multipliers",
+            10,
+            &[23703573157769, 20109073645365, 8052911324071],
+        ),
+        ("ple.head_offsets", 10, &[0, 11]),
+        ("ple.head_vocab_sizes", 10, &[11, 13]),
+    ] {
+        if case == name {
+            continue;
+        }
+        m.key(&format!("{arch}.{name}"), 9);
+        m.meta.extend(kind.to_le_bytes());
+        m.meta.extend((values.len() as u64).to_le_bytes());
+        for value in values {
+            let width = match kind {
+                4 => 4,
+                7 => 1,
+                _ => 8,
+            };
+            m.meta.extend(&value.to_le_bytes()[..width]);
+        }
+    }
+    if case == "text" {
+        m.text("tokenizer.ggml.model", "gpt2");
+        m.text("tokenizer.ggml.pre", "qwen4");
+        for (name, words) in [
+            ("tokens", &["a", "b", "ab", "1", "2", "12", "Ġ", "</s>"][..]),
+            ("merges", &["a b"]),
+        ] {
+            m.key(&format!("tokenizer.ggml.{name}"), 9);
+            m.meta.extend(8u32.to_le_bytes());
+            m.meta.extend((words.len() as u64).to_le_bytes());
+            for word in words {
+                string(&mut m.meta, word);
+            }
+        }
+    } else {
+        m.text("tokenizer.ggml.model", "no_vocab");
+    }
+    let mut random = Random(2);
+    let mut tensor = |name: &str, dims: &[u64], base: f32, scale: f32| {
+        let values = random.values(dims.iter().product(), base, scale);
+        m.tensor(name, dims, 0, &values);
+    };
+    tensor("token_embd.weight", &[8, 8], 0., 1.);
+    tensor("output.weight", &[8, 8], 0., 1.);
+    let rows = if case == "table" { 23 } else { 24 };
+    let table = if case == "missing" {
+        "other.weight"
+    } else {
+        "per_layer_token_embd.weight"
+    };
+    tensor(table, &[4, rows], 0., 1.);
+    tensor("output_hc_norm.weight", &[16], 1., 0.3);
+    tensor("output_hc_down.weight", &[16, 3], 0., 1.);
+    tensor("output_hc_up.weight", &[3, 16], 0., 1.);
+    for layer in 0..6 {
+        let mut parts = vec![
+            ("hc_attn_norm.weight", &[16][..], 1., 0.3),
+            ("hc_attn_down_inject.weight", &[16, 5], 0., 1.),
+            ("hc_attn_up.weight", &[3, 16], 0., 1.),
+            ("hc_ffn_norm.weight", &[16], 1., 0.3),
+            ("hc_ffn_down_inject.weight", &[16, 5], 0., 1.),
+            ("hc_ffn_up.weight", &[3, 16], 0., 1.),
+            ("ffn_gate_inp.weight", &[8, 3], 0., 1.),
+            ("ffn_gate_inp_shexp.weight", &[8], 0., 1.),
+            ("ffn_gate_exps.weight", &[8, 6, 3], 0., 1.),
+            ("ffn_up_exps.weight", &[8, 6, 3], 0., 1.),
+            ("ffn_down_exps.weight", &[6, 8, 3], 0., 1.),
+            ("ffn_gate_shexp.weight", &[8, 5], 0., 1.),
+            ("ffn_up_shexp.weight", &[8, 5], 0., 1.),
+            ("ffn_down_shexp.weight", &[5, 8], 0., 1.),
+        ];
+        if [3, 5].contains(&layer) {
+            parts.extend([
+                ("attn_q.weight", &[8, 32][..], 0., 1.),
+                ("attn_k.weight", &[8, 8], 0., 1.),
+                ("attn_v.weight", &[8, 8], 0., 1.),
+                ("attn_output.weight", &[16, 8], 0., 1.),
+                ("attn_q_norm.weight", &[8], 1., 0.3),
+                ("attn_k_norm.weight", &[8], 1., 0.3),
+                ("indexer.q_proj.weight", &[8, 4], 0., 1.),
+                ("indexer.k_proj.weight", &[8, 4], 0., 1.),
+                ("indexer.q_norm.weight", &[4], 1., 0.3),
+                ("indexer.k_norm.weight", &[4], 1., 0.3),
+            ]);
+        } else {
+            parts.extend([
+                ("attn_qkv_gate.weight", &[8, 24][..], 0., 1.),
+                ("ssm_conv1d.weight", &[4, 16], 0., 1.),
+                ("ssm_dt.bias", &[2], 0., 1.),
+                ("ssm_a", &[2], -0.6, 0.2),
+                ("ssm_beta_alpha.weight", &[8, 4], 0., 1.),
+                ("ssm_norm.weight", &[4], 1., 0.3),
+                ("ssm_out.weight", &[8, 8], 0., 1.),
+            ]);
+        }
+        if layer == 1 {
+            parts.extend([
+                ("ple_key.weight", &[8, 16][..], 0., 1.),
+                ("ple_value.weight", &[8, 8], 0., 1.),
+                ("ple_conv1d.weight", &[2, 16], 0., 1.),
+                ("ple_norm_key.weight", &[16], 1., 0.3),
+                ("ple_norm_query.weight", &[16], 1., 0.3),
+                ("ple_norm_conv.weight", &[16], 1., 0.3),
+            ]);
+        }
+        if layer == 5 {
+            parts.extend([
+                ("nextn.eh_proj.weight", &[16, 8][..], 0., 1.),
+                ("nextn.enorm.weight", &[8], 1., 0.3),
+                ("nextn.hnorm.weight", &[16], 1., 0.3),
+                ("nextn.hc_head_norm.weight", &[16], 1., 0.3),
+                ("nextn.hc_head_down.weight", &[16, 3], 0., 1.),
+                ("nextn.hc_head_up.weight", &[3, 16], 0., 1.),
+            ]);
+        }
+        for (part, dims, base, scale) in parts {
+            tensor(&format!("blk.{layer}.{part}"), dims, base, scale);
         }
     }
     m.save()

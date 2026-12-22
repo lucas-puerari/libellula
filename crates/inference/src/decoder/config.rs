@@ -1,10 +1,12 @@
-use crate::{Result, decoder::math::RopeLayout};
+use crate::{Result, decoder::hybrid::settings::Settings, decoder::math::RopeLayout};
 use libellula_gguf::{Index, ModelMetadata};
 
 // A dense pre-norm decoder with an explicit head width. The attention
 // projection can be wider than the residual stream.
 pub(crate) struct Config {
     pub layers: usize,
+    /// Blocks after the layers, which predict further tokens. Not used.
+    pub prediction_blocks: usize,
     pub dim: usize,
     pub hidden: usize,
     pub heads: usize,
@@ -31,6 +33,8 @@ pub(crate) struct Config {
     pub logit_scale: f32,
     /// Bound of the logits, applied as `cap * tanh(logit / cap)`.
     pub logit_cap: Option<f32>,
+    /// Settings of the hybrid Qwen4 decoder.
+    pub hybrid: Option<Settings>,
     original_context: usize,
     temperature: f32,
 }
@@ -40,18 +44,23 @@ impl Config {
         let arch = index.architecture.as_deref().unwrap_or_default();
         if !matches!(
             arch,
-            "mistral3" | "llama" | "muse-glimmer" | "qwen2" | "qwen3" | "qwen3moe"
+            "mistral3" | "llama" | "muse-glimmer" | "qwen2" | "qwen3" | "qwen3moe" | "qwen4exp"
         ) {
             return Err(format!("unsupported decoder architecture {arch:?}").into());
         }
         let key = |k: &str| format!("{arch}.{k}");
         let int = |k: &str| meta.integers.get(&key(k)).copied().map(|x| x as usize);
         let float = |k: &str, default| meta.floats.get(&key(k)).copied().unwrap_or(default);
-        let layers = int("block_count").unwrap_or(0);
+        let hybrid = arch == "qwen4exp";
+        let moe = hybrid || arch == "qwen3moe";
+        let prediction_blocks = int("nextn_predict_layers").unwrap_or(0);
+        let layers = int("block_count")
+            .unwrap_or(0)
+            .saturating_sub(prediction_blocks);
         let dim = int("embedding_length").unwrap_or(0);
         let experts = int("expert_count").unwrap_or(0);
         let experts_used = int("expert_used_count").unwrap_or(0);
-        let hidden = if arch == "qwen3moe" {
+        let hidden = if moe {
             if experts_used == 0 || experts_used > experts || experts > 4096 {
                 return Err("unsupported expert counts".into());
             }
@@ -63,6 +72,7 @@ impl Config {
         let kv_heads = int("attention.head_count_kv").unwrap_or(heads);
         let context = int("context_length").unwrap_or(0);
         let width = int("attention.key_length").unwrap_or(dim / heads.max(1));
+        let rotary = int("rope.dimension_count").unwrap_or(width);
         let eps = float("attention.layer_norm_rms_epsilon", 0.0);
         let glimmer = arch == "muse-glimmer";
         let mut base = float("rope.freq_base", 10000.0);
@@ -98,7 +108,9 @@ impl Config {
             || !width.is_multiple_of(2)
             || !heads.is_multiple_of(kv_heads)
             || int("attention.value_length").unwrap_or(width) != width
-            || int("rope.dimension_count").unwrap_or(width) != width
+            || (rotary != width && !hybrid)
+            || rotary > width
+            || !rotary.is_multiple_of(2)
             || (sliding != 0 && !glimmer)
             || !logit_scale.is_finite()
             || logit_cap.is_some_and(|cap| !cap.is_finite() || cap < 0.0)
@@ -146,14 +158,15 @@ impl Config {
             }
             _ => return Err("unsupported RoPE scaling".into()),
         };
-        let frequencies = (0..width / 2)
+        let frequencies = (0..rotary / 2)
             .map(|i| {
                 let ramp = ((i as f32 - low) / (high - low).max(0.001)).clamp(0., 1.);
-                base.powf(-2. * i as f32 / width as f32) * (1. - ramp + ramp / factor)
+                base.powf(-2. * i as f32 / rotary as f32) * (1. - ramp + ramp / factor)
             })
             .collect();
         Ok(Self {
             layers,
+            prediction_blocks,
             dim,
             hidden,
             heads,
@@ -163,9 +176,9 @@ impl Config {
             eps,
             qk_norm: glimmer || matches!(arch, "qwen3" | "qwen3moe"),
             qkv_bias: arch == "qwen2",
-            experts: if arch == "qwen3moe" { experts } else { 0 },
+            experts: if moe { experts } else { 0 },
             experts_used,
-            rope_layout: if matches!(arch, "qwen2" | "qwen3" | "qwen3moe") {
+            rope_layout: if hybrid || matches!(arch, "qwen2" | "qwen3" | "qwen3moe") {
                 RopeLayout::SplitHalf
             } else {
                 RopeLayout::Adjacent
@@ -176,6 +189,11 @@ impl Config {
             window,
             logit_scale,
             logit_cap,
+            hybrid: if hybrid {
+                Some(Settings::parse(meta, arch, layers, dim)?)
+            } else {
+                None
+            },
             original_context,
             temperature,
         })
@@ -183,12 +201,38 @@ impl Config {
 
     /// F32 vectors loaded once: norms, and Qwen2's projection biases.
     pub fn norm_values(&self) -> u128 {
+        if let Some(hybrid) = &self.hybrid {
+            return hybrid.vectors(self.dim, self.width);
+        }
         let pairs = 2 * self.layers as u128;
         let blocks = pairs * (1 + u128::from(self.glimmer));
         let biases = (self.heads + 2 * self.kv_heads) as u128 * self.width as u128;
         (blocks + 1) * self.dim as u128
             + pairs * self.width as u128 * u128::from(self.qk_norm)
             + self.layers as u128 * biases * u128::from(self.qkv_bias)
+    }
+
+    /// Layers with a KV cache.
+    pub fn cached_layers(&self) -> usize {
+        self.hybrid.as_ref().map_or(self.layers, |h| {
+            h.linear_layers.iter().filter(|&&linear| !linear).count()
+        })
+    }
+
+    /// Tensors of the decoder besides the embedding and output matrices.
+    pub fn tensor_count(&self) -> usize {
+        if self.hybrid.is_some() {
+            // Mixers, experts and shared expert, then the attention, the
+            // n-gram layer and table, and the output mixer.
+            let full = self.cached_layers();
+            return 14 * self.layers + 10 * full + 7 * (self.layers - full) + 7 + 3;
+        }
+        let layer = 9
+            + usize::from(self.experts > 0)
+            + 3 * usize::from(self.glimmer)
+            + 2 * usize::from(self.qk_norm)
+            + 3 * usize::from(self.qkv_bias);
+        layer * self.layers + 1
     }
 
     /// Positions a layer attends to, itself included; `None` is all of them.

@@ -102,3 +102,12 @@ fn gpt4o_keeps_three_digits_contractions_and_whole_tokens() {
     assert_eq!(t.encode("B's").unwrap(), [1, 8]);
     assert_eq!(t.encode("a  a").unwrap(), [0, 5, 5, 0]);
 }
+
+#[test]
+fn qwen4_keeps_combining_marks_with_their_word() {
+    // The two bytes of the combining acute accent, and "a" with it whole.
+    let tokens = ["a", "Ì", "ģ", "1", "'", "s", "aÌģ", "'s"];
+    let t = Tokenizer::new_qwen4(tokens.map(String::from).to_vec(), Vec::new()).unwrap();
+    assert_eq!(t.encode("a\u{301}").unwrap(), [6]);
+    assert_eq!(t.encode("a's11").unwrap(), [0, 7, 3, 3]);
+}

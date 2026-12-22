@@ -1,9 +1,8 @@
 //! The generation loop: model setup, memory budget, prompt chunks and
 //! greedy decode.
 use crate::Error::Request;
+use crate::decoder::Decoder;
 use crate::decoder::config::Config;
-use crate::decoder::layer::Layer;
-use crate::decoder::math::rms_norm;
 use crate::tokenizer::Tokenizer;
 use crate::weights::cache::WeightCache;
 use crate::weights::{Runtime, Weights, expert_spans};
@@ -25,15 +24,16 @@ fn encode(
             let pre = meta.strings.get("tokenizer.ggml.pre").map(String::as_str);
             if meta.tokens.len() != vocab
                 || meta.strings.get("tokenizer.ggml.model").map(String::as_str) != Some("gpt2")
-                || !matches!(pre, Some("tekken" | "qwen2" | "inkling2"))
+                || !matches!(pre, Some("tekken" | "qwen2" | "qwen4" | "inkling2"))
             {
                 return Err(Request(
-                    "text requires a matching Tekken, Qwen2 or GPT-4o vocabulary, use --ids for raw tokens"
+                    "text requires a matching Tekken, Qwen or GPT-4o vocabulary, use --ids for raw tokens"
                         .into(),
                 ));
             }
             let tokenizer = match pre {
                 Some("qwen2") => Tokenizer::new_qwen2(meta.tokens, meta.merges)?,
+                Some("qwen4") => Tokenizer::new_qwen4(meta.tokens, meta.merges)?,
                 Some("inkling2") => Tokenizer::new_gpt4o(meta.tokens, meta.merges)?,
                 _ => Tokenizer::new(meta.tokens, meta.merges)?,
             };
@@ -59,11 +59,23 @@ fn preload_order(c: &Config, tensors: &HashMap<&str, &Tensor>, head: &str) -> Ve
     for layer in 0..c.layers {
         let tensor = |part: &str| tensors.get(format!("blk.{layer}.{part}.weight").as_str());
         for part in [
+            "ple_key",
+            "ple_value",
+            "hc_attn_down_inject",
+            "hc_attn_up",
+            "attn_qkv_gate",
+            "ssm_beta_alpha",
+            "ssm_out",
             "attn_q",
             "attn_k",
             "attn_v",
             "attn_gate",
             "attn_output",
+            "hc_ffn_down_inject",
+            "hc_ffn_up",
+            "ffn_gate_shexp",
+            "ffn_up_shexp",
+            "ffn_down_shexp",
             "ffn_gate_inp",
             "ffn_gate",
             "ffn_up",
@@ -79,6 +91,9 @@ fn preload_order(c: &Config, tensors: &HashMap<&str, &Tensor>, head: &str) -> Ve
                 spans.extend([g, u, d]);
             }
         }
+    }
+    for name in ["output_hc_down.weight", "output_hc_up.weight"] {
+        spans.extend(tensors.get(name).map(|t| span(t)));
     }
     spans.push(span(tensors[head]));
     spans
@@ -97,7 +112,7 @@ fn budget(
     let d = c.dim as u128;
     let kv = c.kv_heads as u128 * c.width as u128;
     let q = c.heads as u128 * c.width as u128;
-    let cache = 2 * kv * capacity as u128 * c.layers as u128;
+    let cache = 2 * kv * capacity as u128 * c.cached_layers() as u128;
     let norms = c.norm_values();
     let scratch = 4 * d
         + 2 * q
@@ -111,7 +126,10 @@ fn budget(
     // output vector in total. Q8_K activations are smaller than F32.
     // Muse Glimmer's attention gate is as wide as the queries.
     let gate = q * u128::from(c.glimmer);
-    let max_width = d.max(q).max(kv).max(c.hidden as u128);
+    let (state, activations, widest) = c.hybrid.as_ref().map_or((0, 0, 0), |h| {
+        (h.state(c.dim), h.activations(c.dim), h.widest(c.dim))
+    });
+    let max_width = d.max(q).max(kv).max(c.hidden as u128).max(widest);
     let pool = if pooled {
         max_width + max_width.max(vocab as u128)
     } else {
@@ -128,7 +146,8 @@ fn budget(
     } else {
         0
     };
-    let reserved = 4 * (cache + norms + scratch + gate + pool + extra + experts);
+    let hybrid = state + batch as u128 * activations;
+    let reserved = 4 * (cache + norms + scratch + gate + pool + extra + experts + hybrid);
     if reserved >= bytes as u128 {
         return Err(Request(format!(
             "invalid tensor budget, need {reserved} bytes plus a weight row"
@@ -166,15 +185,18 @@ pub(crate) fn generate_inner(
         .get(embedding)
         .and_then(|t| t.dimensions.get(1))
         .ok_or("missing token embedding matrix")?;
+    let unused = c.layers..c.layers + c.prediction_blocks;
+    let used = index.tensors.iter().filter(|t| {
+        let block = t
+            .name
+            .strip_prefix("blk.")
+            .and_then(|n| n.split('.').next());
+        !block
+            .and_then(|b| b.parse().ok())
+            .is_some_and(|b: usize| unused.contains(&b))
+    });
     if vocab > u32::MAX as u64
-        || index.tensors.len()
-            != c.layers
-                * (9 + usize::from(c.experts > 0)
-                    + 3 * usize::from(c.glimmer)
-                    + 2 * usize::from(c.qk_norm)
-                    + 3 * usize::from(c.qkv_bias))
-                + 2
-                + usize::from(tensors.contains_key("output.weight"))
+        || used.count() != c.tensor_count() + 1 + usize::from(tensors.contains_key("output.weight"))
     {
         return Err("unsupported vocabulary size or extra/missing decoder tensors".into());
     }
@@ -212,6 +234,14 @@ pub(crate) fn generate_inner(
     if capacity > c.context {
         return Err(Request("prompt and generation exceed model context".into()));
     }
+    if let Some(hybrid) = &c.hybrid
+        && capacity > hybrid.attention_budget
+    {
+        return Err(Request(format!(
+            "prompt and generation exceed {} positions, beyond which this model's sparse attention is not supported",
+            hybrid.attention_budget
+        )));
+    }
     let batch = options.prefill_batch.min(prompt_ids.len());
     let (kv_bytes, block_budget) = budget(
         &c,
@@ -229,11 +259,7 @@ pub(crate) fn generate_inner(
     };
     let emb = weights.projection(embedding, c.dim, vocab)?;
     let mut output = weights.projection(output_name, c.dim, vocab)?;
-    let final_norm = weights.norm(&source, "output_norm.weight", c.dim)?;
-    let mut layers = Vec::new();
-    for i in 0..c.layers {
-        layers.push(Layer::load(&weights, &source, &c, i, capacity)?);
-    }
+    let mut decoder = Decoder::load(&weights, &source, &c, capacity)?;
     let mut runtime = Runtime {
         source,
         cache,
@@ -262,21 +288,15 @@ pub(crate) fn generate_inner(
         };
         let mut x = Vec::with_capacity(tokens.len());
         for &token in tokens {
-            let row = emb.embedding(&mut runtime, token)?;
-            x.push(if c.glimmer {
-                rms_norm(&row, &vec![1.0; c.dim], c.eps)
-            } else {
-                row
-            });
+            x.push(emb.embedding(&mut runtime, token)?);
         }
-        for layer in &mut layers {
-            layer.forward(&mut runtime, &c, &mut x, pos)?;
-        }
+        let mut x = decoder.forward(&mut runtime, &c, tokens, x, pos)?;
         pos += x.len();
         if pos < prompt_ids.len() {
             continue;
         }
-        let final_input = rms_norm(x.last().unwrap(), &final_norm, c.eps);
+        let last = x.pop().unwrap();
+        let final_input = decoder.finish(&mut runtime, &c, last)?;
         let mut scores = output.apply(&mut runtime, &[final_input])?.pop().unwrap();
         for score in &mut scores {
             *score *= c.logit_scale;

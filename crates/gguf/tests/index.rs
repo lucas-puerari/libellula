@@ -182,7 +182,7 @@ fn limits_nested_metadata_arrays() {
 
 #[test]
 fn reads_model_settings_in_any_order_without_touching_tensor_payloads() {
-    let mut v = header(1, 14);
+    let mut v = header(1, 17);
     key(&mut v, "custom.embedding_length", 4);
     v.extend(4_u32.to_le_bytes());
     key(&mut v, "custom.rope.freq_base", 6);
@@ -225,6 +225,18 @@ fn reads_model_settings_in_any_order_without_touching_tensor_payloads() {
     v.extend(7_u32.to_le_bytes());
     v.extend(3_u64.to_le_bytes());
     v.extend([1, 0, 1]);
+    key(&mut v, "custom.ignored", 9);
+    v.extend(6_u32.to_le_bytes());
+    v.extend(1_u64.to_le_bytes());
+    v.extend(1_f32.to_le_bytes());
+    key(&mut v, "custom.ratios", 9);
+    v.extend(5_u32.to_le_bytes());
+    v.extend(2_u64.to_le_bytes());
+    v.extend([4_u32, 0].iter().flat_map(|x| x.to_le_bytes()));
+    key(&mut v, "custom.multipliers", 9);
+    v.extend(10_u32.to_le_bytes());
+    v.extend(1_u64.to_le_bytes());
+    v.extend(23703573157769_u64.to_le_bytes());
     descriptor(&mut v, "tok", &[4, 3], 0, 0);
     v.resize(v.len().next_multiple_of(32) + 48, 0);
 
@@ -246,7 +258,9 @@ fn reads_model_settings_in_any_order_without_touching_tensor_payloads() {
     assert_eq!(settings.strings["tokenizer.ggml.model"], "gpt2");
     assert!(!settings.strings.contains_key("tokenizer.chat_template"));
     assert_eq!(settings.arrays["custom.pattern"], [1, 0, 1]);
-    assert!(!settings.arrays.contains_key("tokenizer.ggml.token_type"));
+    assert_eq!(settings.arrays["custom.ratios"], [4, 0]);
+    assert!(!settings.arrays.contains_key("custom.ignored"));
+    assert_eq!(settings.arrays["custom.multipliers"], [23703573157769]);
     assert_eq!(settings.tokens, ["a", "b", "ab"]);
     assert_eq!(settings.merges, ["a b"]);
     for len in 0..v.len() {

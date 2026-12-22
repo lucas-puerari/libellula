@@ -54,7 +54,19 @@ impl<'a> Weights<'a> {
 
     /// A float vector: normalization weights or attention biases.
     pub fn norm(&self, source: &Source, name: &str, dim: usize) -> Result<Vec<f32>> {
-        let t = self.tensor(name, &[dim as u64])?;
+        self.vector(source, name, &[dim as u64])
+    }
+
+    /// Rows of a matrix whose count is not a hyperparameter.
+    pub fn rows(&self, name: &str) -> Result<u64> {
+        let rows = self.tensors.get(name).and_then(|t| t.dimensions.get(1));
+        Ok(*rows.ok_or_else(|| format!("missing tensor {name}"))?)
+    }
+
+    /// Every value of a small float tensor, in file order.
+    pub fn vector(&self, source: &Source, name: &str, shape: &[u64]) -> Result<Vec<f32>> {
+        let t = self.tensor(name, shape)?;
+        let dim = shape.iter().product::<u64>() as usize;
         let width = match t.dtype {
             Dtype::F32 => 4,
             Dtype::Bf16 | Dtype::F16 => 2,
