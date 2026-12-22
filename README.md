@@ -64,6 +64,11 @@ A MoE layer uses only a few experts per token, and each expert matrix is cached 
 
 On an Apple M4 Pro with 24 GB of RAM, `--memory 8GiB` and 8 threads. Medians of three runs with a prompt of 23 to 27 tokens:
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/benchmarks/decode-dark.svg">
+  <img src="docs/benchmarks/decode-light.svg" alt="Decode speed of eight models with an 8 GiB memory budget, on a logarithmic scale; the table below has the values" width="760">
+</picture>
+
 | Model | Kind | File | First token | Decode | Peak RSS |
 |---|---|---|---|---|---|
 | Ministral 3 3B Instruct Q4_K_M | dense | 2.0 GiB | 0.3 s | 73.8 tokens/s | 2.1 GiB |

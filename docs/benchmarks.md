@@ -4,6 +4,11 @@ What Libellula does with dense and mixture-of-experts models, from one that fits
 
 With `--memory 8GiB` and the default cache policy (the Muse Glimmer row comes from its own section, with 6 GiB of cache and three generated tokens):
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/decode-dark.svg">
+  <img src="benchmarks/decode-light.svg" alt="Decode speed of eight models with an 8 GiB memory budget, on a logarithmic scale; the table below has the values" width="760">
+</picture>
+
 | Model | Kind | File | First token | Decode | Peak RSS |
 |---|---|---|---|---|---|
 | Ministral 3 3B Instruct Q4_K_M | dense | 2.0 GiB | 0.3 s | 73.8 tokens/s | 2.1 GiB |
@@ -90,6 +95,14 @@ TTFT is the time to the first token, setup included. Decode is the rate of the t
 
 ## Comparison
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/policy-dark.svg">
+  <img src="benchmarks/policy-light.svg" alt="Decode speed of four mixture-of-experts models with the adaptive and lfu cache policies at 4, 8 and 12 GiB; the table below has the values" width="760">
+</picture>
+
+<details>
+<summary>All measurements, dense models included</summary>
+
 | Model | `--memory` | Policy | TTFT | Decode | Minimum to maximum | Read | Peak RSS |
 |---|---|---|---|---|---|---|---|
 | Ministral 3 3B Instruct | 4GiB | `pinned` | 0.3 s | 72.3 tokens/s | 64.9 to 75.1 | 2.0 GiB | 2.1 GiB |
@@ -125,6 +138,8 @@ TTFT is the time to the first token, setup included. Decode is the rate of the t
 | GLM-4.5-Air | 8GiB | `adaptive` | 15.8 s | 0.70 tokens/s | 0.63 to 0.80 | 116.5 GiB | 7.3 GiB |
 | GLM-4.5-Air | 12GiB | `lfu` | 19.8 s | 0.30 tokens/s | 0.25 to 0.31 | 106.5 GiB | 7.9 GiB |
 | GLM-4.5-Air | 12GiB | `adaptive` | 15.6 s | 0.37 tokens/s | 0.30 to 0.40 | 95.2 GiB | 7.4 GiB |
+
+</details>
 
 Each model generated the same tokens in every configuration.
 
@@ -180,6 +195,11 @@ With the short prompt, every `--q8` configuration generated the same 32 tokens. 
 
 ### Memory budget and cache policy
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/qwen4-memory-dark.svg">
+  <img src="benchmarks/qwen4-memory-light.svg" alt="Decode speed and data read of Qwen4 35B A3B by memory budget, for the adaptive, lfu and pinned policies; the table below has the values" width="760">
+</picture>
+
 | `--memory` | `--cache` | Policy | TTFT | Decode | Read | Peak RSS |
 |---|---|---|---|---|---|---|
 | 1GiB | 512MiB | `lfu` | 3.5 s | 1.99 tokens/s | 105.8 GiB | 2.2 GiB |
@@ -200,6 +220,11 @@ With 3 GiB of cache or less, `lfu` never hits: each token cycles through more we
 Peak RSS can exceed `--memory`, which does not cover the tokenizer and metadata.
 
 ### Threads
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/qwen4-threads-dark.svg">
+  <img src="benchmarks/qwen4-threads-light.svg" alt="Decode speed and time to first token of Qwen4 35B A3B from 1 to 12 threads; the table below has the values" width="760">
+</picture>
 
 | `--threads` | TTFT | Decode |
 |---|---|---|
@@ -235,7 +260,7 @@ These runs generate two tokens. Read covers the whole run.
 
 ## Raw data
 
-One row per run, warm-up included, as `--csv` prints it, after columns that identify the run: `axis`, `value`, `round`, `commit` and `swap_used_mib_before`, and in the comparison `model`.
+The charts are drawn from these files. One row per run, warm-up included, as `--csv` prints it, after columns that identify the run: `axis`, `value`, `round`, `commit` and `swap_used_mib_before`, and in the comparison `model`.
 
 - [Comparison](https://github.com/lucas-puerari/libellula/blob/main/docs/benchmarks/common.csv)
 - [Muse Glimmer 1.5 30B, BF16](https://github.com/lucas-puerari/libellula/blob/main/docs/benchmarks/muse-glimmer-1.5-30b-bf16.csv)
