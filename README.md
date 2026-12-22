@@ -60,6 +60,17 @@ A dense model uses every weight matrix for every token, so whatever `--cache` do
 
 A MoE layer uses only a few experts per token, and each expert matrix is cached on its own, so RAM holds the experts a prompt actually uses and the rest are read on demand. For models with experts the defaults become `--cache-policy lfu` and `--prefill-batch 512`. In both cases choose `--memory` so the rest of the system keeps enough memory.
 
+## Performance
+
+Two models about twice as large as RAM, on an Apple M4 Pro with 24 GB. Medians of three runs with a 23-token prompt and 8 threads:
+
+| Model | File | `--memory` | First token | Decode | Peak RSS |
+|---|---|---|---|---|---|
+| Qwen4 35B A3B, mixture of experts, Q6_K | 49.7 GiB | 8GiB | 3.8 s | 6.46 tokens/s | 7.7 GiB |
+| Muse Glimmer 1.5 30B, dense, BF16 | 51.9 GiB | 2GiB | 50.7 s | 0.060 tokens/s | 2.1 GiB |
+
+[Benchmarks](docs/benchmarks.md) shows how memory, cache policy, threads, reads and prefill batch change these numbers, with the exact files (revision and SHA-256), commands and raw data.
+
 ## Development
 
 ```sh

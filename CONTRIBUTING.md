@@ -33,7 +33,7 @@ A pull request that claims a speedup states the hardware, the model, the exact c
 - Commit messages follow [Conventional Commits](https://www.conventionalcommits.org).
 - One change per pull request. Pull requests are squash-merged after CI passes.
 - Update the README, `docs/architecture.md` and the `[Unreleased]` section of `CHANGELOG.md` when behavior a user sees changes.
-- Do not commit models, binaries or benchmark output, and no scripts that download data or drive other engines.
+- Do not commit models, binaries, or scripts that download data, target one model or drive other engines. Benchmark output belongs only in `docs/benchmarks/`, with the model's repository, revision, file and SHA-256 and the Libellula commit in `docs/benchmarks.md`.
 
 ## License
 
