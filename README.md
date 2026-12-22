@@ -44,7 +44,7 @@ Libellula is written in Rust and runs dense and mixture-of-experts (MoE) models 
 
 </details>
 
-Both with `--memory 8GiB` and 8 threads, medians of three runs. See [benchmarks](docs/benchmarks.md) for what each option changes and how to reproduce the numbers.
+Both with `--memory 8GiB` and 8 threads, medians of three runs. See [benchmarks](docs/benchmarks.md) for what each option changes, a comparison with llama.cpp and Colibrì, and how to reproduce the numbers.
 
 ## Quick start
 

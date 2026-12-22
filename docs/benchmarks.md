@@ -1,6 +1,6 @@
 # Benchmarks
 
-What to expect from Libellula on a laptop with 24 GB of RAM. Mixture-of-experts and dense models use memory in different ways, so each kind has its own part. The numbers describe these files on this machine: they are not a ranking of models or engines.
+What to expect from Libellula on a laptop with 24 GB of RAM. Mixture-of-experts and dense models use memory in different ways, so each kind has its own part. The numbers describe these files on this machine: they are not a general ranking of models or engines.
 
 - [Mixture-of-experts models](#mixture-of-experts-models)
 - [Dense models](#dense-models)
@@ -153,6 +153,55 @@ Reads and activations, Qwen4 35B A3B:
 
 </details>
 
+### Other engines
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/moe-engines-dark.svg">
+  <img src="benchmarks/moe-engines-light.svg" alt="Decode speed and time to first token of Libellula, llama.cpp and Colibrì on two mixture-of-experts models; the tables below have the values" width="820">
+</picture>
+
+On the model that does not fit in RAM, Libellula decodes 1.8 times faster than llama.cpp. On the one that fits, llama.cpp decodes 1.7 times faster than Libellula, and Libellula 1.9 times faster than Colibrì. Libellula starts sooner than llama.cpp in both cases, because it does not load the model first: a run of 128 tokens on Qwen3 took 7.8 s in all with Libellula, 10.0 s with llama.cpp and 13.0 s with Colibrì.
+
+<details>
+<summary>Every measurement</summary>
+
+GLM-4.5-Air, 32 generated tokens:
+
+| Engine | First token | Decode | Minimum to maximum | Peak RSS | Private memory |
+|---|---|---|---|---|---|
+| llama.cpp, mmap | 68.9 s | 0.41 tokens/s | 0.18 to 0.45 | 11.2 GiB | 0.2 GiB |
+| Libellula, `--memory 4GiB` | 15.4 s | 0.69 tokens/s | 0.67 to 0.75 | 4.1 GiB | 3.8 GiB |
+| Libellula, `--memory 8GiB` | 16.9 s | 0.75 tokens/s | 0.44 to 0.76 | 7.2 GiB | 7.9 GiB |
+
+Qwen3 30B A3B, 128 generated tokens, the three engines in one session:
+
+| Engine | First token | Decode | Minimum to maximum | Peak RSS | Private memory |
+|---|---|---|---|---|---|
+| Colibrì, `RAM_GB=8` | 1.6 s | 11.4 tokens/s | 11.2 to 11.4 | 4.9 GiB | 4.9 GiB |
+| Colibrì, 52 slots per layer | 1.9 s | 10.3 tokens/s | 9.9 to 11.2 | 7.3 GiB | 7.6 GiB |
+| llama.cpp, mmap | 6.7 s | 38.4 tokens/s | 22.5 to 39.7 | 16.9 GiB | 0.1 GiB |
+| Libellula, `--memory 8GiB` | 1.5 s | 22.1 tokens/s | 19.9 to 22.2 | 7.5 GiB | 7.6 GiB |
+
+Qwen3 30B A3B, 128 generated tokens, another session with more configurations:
+
+| Engine | First token | Decode | Minimum to maximum | Peak RSS | Private memory |
+|---|---|---|---|---|---|
+| llama.cpp, mmap | 10.1 s | 25.8 tokens/s | 23.3 to 32.1 | 14.4 GiB | 0.1 GiB |
+| llama.cpp, repacked weights | 54.9 s | 13.3 tokens/s | 9.6 to 14.7 | 14.5 GiB | 17.2 GiB |
+| Libellula, `--memory 4GiB` | 1.5 s | 14.0 tokens/s | 12.2 to 14.2 | 4.7 GiB | 3.4 GiB |
+| Libellula, `--memory 8GiB` | 2.4 s | 18.0 tokens/s | 9.8 to 20.4 | 7.4 GiB | 7.6 GiB |
+| Libellula, `--memory 12GiB` | 2.5 s | 21.7 tokens/s | 21.1 to 23.0 | 9.1 GiB | 10.3 GiB |
+
+- Compare engines within one session only: on Qwen3 Libellula with 8GiB decoded at 18.0 tokens/s in one and 22.1 in the other, and llama.cpp at 25.8 and 38.4.
+- GLM-4.5-Air ran on an earlier commit of Libellula, before experts were read during compute, and was not measured again. Qwen3 is faster here than in the tables above for the same reason.
+- Repacking, the default of llama.cpp, copies the weights into private memory. On Qwen3 that pushed the machine into swap; on GLM-4.5-Air it was not tried, because 68 GiB do not fit.
+- The resident memory of llama.cpp is almost all page cache, which the system can take back. Private memory leaves it out.
+- With `RAM_GB=8` Colibrì sized its cache below the limit. 52 slots per layer bring it to the memory of Libellula.
+- In the third round on GLM-4.5-Air one run of each engine was much slower than the others.
+- All engines generated the same text, except llama.cpp with repacked weights, whose tokens differ from the 27th.
+
+</details>
+
 ## Dense models
 
 Each token uses every weight, so speed depends on whether the model fits in the cache. What does not fit is read again for every token.
@@ -259,6 +308,31 @@ Reads, Muse Glimmer 1.5 30B. Its weights are BF16, for which `--q8` changes noth
 
 </details>
 
+### Other engines
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/dense-engines-dark.svg">
+  <img src="benchmarks/dense-engines-light.svg" alt="Decode speed and time to first token of Libellula and llama.cpp on Ministral 3 3B; the table below has the values" width="820">
+</picture>
+
+With every weight in memory only the compute kernels count, and those of llama.cpp are faster: by 35% with its default, repacked weights, by 20% without.
+
+<details>
+<summary>Every measurement</summary>
+
+Ministral 3 3B, 128 generated tokens, medians of five runs:
+
+| Engine | First token | Decode | Minimum to maximum | Peak RSS | Private memory |
+|---|---|---|---|---|---|
+| llama.cpp, mmap | 0.4 s | 64.3 tokens/s | 63.1 to 64.8 | 2.1 GiB | 0.1 GiB |
+| llama.cpp, repacked weights | 1.1 s | 72.1 tokens/s | 70.9 to 72.7 | 4.1 GiB | 2.1 GiB |
+| Libellula, `--memory 4GiB` | 0.3 s | 53.5 tokens/s | 52.1 to 54.1 | 2.1 GiB | 2.1 GiB |
+
+- The engines generate the same first 48 tokens. At the 49th the two best tokens are almost tied, and rounding the activations to 8 bits swaps them. With `--pool`, which does not round them, Libellula picks the token of llama.cpp.
+- No dense model larger than RAM was compared.
+
+</details>
+
 ## Reproduce
 
 Medians of three runs on an Apple M4 Pro with macOS 15.5. Other applications were open and the OS page cache was not cleared.
@@ -297,6 +371,23 @@ libellula benchmark inference Muse-Glimmer-1.5-30B-BF16.gguf --prompt "$PROMPT" 
   --memory 2GiB --cache 0 --cache-policy pinned --threads 8 --prefill-batch 64 --prefetch --csv
 libellula benchmark inference Qwen4-35B-A3B-Q6_K.gguf --prompt "$PROMPT" --max-tokens 32 \
   --memory 8GiB --cache 7GiB --cache-policy lfu --threads 8 --prefill-batch 512 --q8 --csv
+```
+
+</details>
+
+<details>
+<summary>Other engines: versions, settings and commands</summary>
+
+- **Libellula:** commit `4a91e237e5c6c4ccb51cb468770cbfdaa426c4ed`, and `13332cf5bca1abf71ebda7d7169e2fdb95561dae` for GLM-4.5-Air, with `--threads 8 --q8`; `--cache-policy adaptive --prefill-batch 512`, now the defaults, for mixture of experts; `--cache-policy pinned --prefill-batch 64 --prefetch` for Ministral 3. `--cache` is 1 GiB less than `--memory`.
+- **llama.cpp:** commit `3be4d10d9b05bdd1ba0141400b40c03b48be4889`, a release build for the CPU with `GGML_NATIVE=ON` and Metal, BLAS and Accelerate off. A small program calls its library: greedy choice, 8 threads, `n_gpu_layers = 0`, and `use_extra_bufts` false for "mmap" or true for "repacked weights". The first token includes loading the model. One line of its source was changed, the lookup table for GELU, which these models do not use.
+- **Colibrì:** commit `3f367b9bd0b426db1856948c0df94219e1b1a0b7` (2.4.0), built with `make qwen36 ARCH=native` and libomp 23.1.8. Its GLM engine was not tried.
+- **Machine:** the one above, CPU only. llama.cpp and Colibrì also have GPU backends, which were not measured and could change the result.
+- **Runs:** three rounds after a warm-up, five for Ministral 3, with the engines in a different order each time. All but the GLM-4.5-Air runs waited for an idle CPU (85%), for a limited time. In the sessions "ministral" and "qwen3" a run was repeated, up to four times, if the CPU was busy right after it; the CSV file keeps the last attempt. Two Ministral 3 sessions were replaced: one ran beside a virtual machine that used two cores, one had three rounds with overlapping ranges.
+
+```sh
+python3 coli import Qwen3-30B-A3B-Q4_K_M.gguf --out qwen3.colibri
+# 0 sizes the cache from RAM_GB; 52 sets the slots per layer, without RAM_GB.
+SNAP=qwen3.colibri RAM_GB=8 OMP_NUM_THREADS=8 N_NEW=128 SEED=1 ./qwen36 0 4 prompt.txt
 ```
 
 </details>
@@ -348,6 +439,7 @@ The license is MIT for GLM-4.5-Air and Apache-2.0 for the others. About 20 GiB o
 The charts are drawn from these files. One row per run, warm-up included, as `--csv` prints it, after columns that identify the run: `axis`, `value`, `round`, `commit` and `swap_used_mib_before`, and in the comparison `model`.
 
 - [Comparison](https://github.com/lucas-puerari/libellula/blob/main/docs/benchmarks/common.csv)
+- [Other engines](https://github.com/lucas-puerari/libellula/blob/main/docs/benchmarks/engines.csv), with its own columns
 - [Muse Glimmer 1.5 30B, BF16](https://github.com/lucas-puerari/libellula/blob/main/docs/benchmarks/muse-glimmer-1.5-30b-bf16.csv)
 - [Qwen4 35B A3B, Q6_K](https://github.com/lucas-puerari/libellula/blob/main/docs/benchmarks/qwen4-35b-a3b-q6_k.csv)
 
