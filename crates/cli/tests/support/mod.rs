@@ -186,7 +186,7 @@ pub fn model(case: &str) -> NamedTempFile {
 }
 
 // A tied-output dense Qwen3 decoder. Two query heads of width four share
-// one KV head. As in Qwen3-0.6B the query projection is twice the model width.
+// one KV head. As in Qwen3 the query projection may be wider than the model.
 // The Qwen2 variant has projection biases instead of query and key norms.
 fn qwen(case: &str, arch: &str) -> NamedTempFile {
     let mut m = Fixture::default();

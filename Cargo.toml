@@ -23,8 +23,8 @@ tempfile = "3.27.0"
 thiserror = "2.0.21"
 
 # One optimization unit lets the kernels inline across crates: on an M4 Pro
-# this raised Qwen3-0.6B decode with resident weights by about a quarter,
-# with identical output. Keep unwinding: the CPU pool catches worker panics.
+# this raised decode with resident weights by about a quarter on a small
+# dense model, with identical output. Keep unwinding: the CPU pool catches worker panics.
 [profile.release]
 lto = "fat"
 codegen-units = 1

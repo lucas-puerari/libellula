@@ -15,7 +15,6 @@ stage=$(mktemp -d "$PWD/smoke.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 tar -xzf "$name.tar.gz" -C "$stage"
 cd "$stage/$name"
-test -x scripts/fetch-qwen.sh
 test -s THIRD_PARTY_NOTICES.txt
 test "$(./libellula --version)" = "libellula $version"
 ./libellula inspect hardware

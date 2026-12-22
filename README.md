@@ -12,13 +12,12 @@ Install Rust with rustup (the toolchain is pinned in `rust-toolchain.toml`), the
 
 ```sh
 cargo build --release --locked --bin libellula
-./scripts/fetch-qwen.sh            # Qwen3-0.6B Q4_K_M, 397 MB, pinned by SHA-256
-target/release/libellula generate .local/models/Qwen3-0.6B-Q4_K_M.gguf \
+target/release/libellula generate path/to/model.gguf \
   --prompt "The chemical symbol for gold is" --max-tokens 8 --threads 8 --q8 \
   --memory 1GiB --cache 512MiB --text-only
 ```
 
-The completion starts with ` Au.`. Without `--text-only` Libellula also prints IDs, logits and timings. The [dense](#dense-models) and [mixture-of-experts](#mixture-of-experts) sections below show each kind of model at a budget smaller than its file. `make package-beta` builds a release archive in `target/dist` with the binary, these docs, the download script and dependency notices; inside it, run `./libellula` instead of `target/release/libellula`.
+Libellula does not download models: pass any file or directory in a [supported format](#usage). Without `--text-only` it also prints IDs, logits and timings. The [dense](#dense-models) and [mixture-of-experts](#mixture-of-experts) sections below explain how to size the budget for each kind of model. `make package-beta` builds a release archive in `target/dist` with the binary, these docs and dependency notices; inside it, run `./libellula` instead of `target/release/libellula`.
 
 ## Usage
 
@@ -42,7 +41,7 @@ libellula inspect hardware
 
 Sizes accept bytes or a B, KiB, MiB or GiB suffix. `benchmark inference` reports time to first token, prefill and decode rates, bytes read, cache hits and peak RSS.
 
-A model is a GGUF file, a safetensors directory as published on Hugging Face or by MLX (`config.json`, `tokenizer.json` and `model.safetensors`, or shards listed in `model.safetensors.index.json`) or an ONNX Runtime GenAI directory (`config.json`, `tokenizer.json` and `model.onnx`, with inline or external data). The ONNX Runtime GenAI builder does not write `config.json`: copy it from the source model. The builder has no Qwen3 MoE class; `scripts/export-onnx-qwen3moe.py` adds one on top of its generic `QMoE` export.
+A model is a GGUF file, a safetensors directory as published on Hugging Face or by MLX (`config.json`, `tokenizer.json` and `model.safetensors`, or shards listed in `model.safetensors.index.json`) or an ONNX Runtime GenAI directory (`config.json`, `tokenizer.json` and `model.onnx`, with inline or external data). The ONNX Runtime GenAI builder does not write `config.json`: copy it from the source model.
 
 | Format | Dense | Mixture of experts | Weights |
 |---|---|---|---|
@@ -55,43 +54,18 @@ Only Q4_K and Q6_K weights have quantized activations; every other format uses F
 
 ## Dense models
 
-```sh
-./scripts/fetch-qwen.sh            # as above
-target/release/libellula generate .local/models/Qwen3-0.6B-Q4_K_M.gguf \
-  --prompt "The chemical symbol for gold is" --max-tokens 8 --threads 8 --q8 \
-  --memory 192MiB --cache 128MiB --text-only
-```
-
-A dense model uses every weight matrix for every token, so whatever `--cache` does not hold is read from the file once per generated token (and once per prompt batch). Decode speed falls with the uncached share: Ministral 3 3B runs at 50 tokens per second fully cached and at 5.7 with a 256 MiB budget. The defaults are `--cache-policy pinned` and `--prefill-batch 1`; raise the batch for long prompts.
+A dense model uses every weight matrix for every token, so whatever `--cache` does not hold is read from the file once per generated token (and once per prompt batch). Decode speed falls with the uncached share, down to the speed of the storage when little is cached. The defaults are `--cache-policy pinned` and `--prefill-batch 1`; raise the batch for long prompts.
 
 ## Mixture of experts
 
-```sh
-./scripts/fetch-qwen.sh 30B-A3B    # 17.3 GiB
-target/release/libellula generate .local/models/Qwen3-30B-A3B-Instruct-2507-Q4_K_M.gguf \
-  --prompt "The chemical symbol for gold is" --max-tokens 16 --threads 8 --q8 \
-  --memory 8GiB --cache 6400MiB --text-only
-```
-
 A MoE layer uses only a few experts per token, and each expert matrix is cached on its own, so RAM holds the experts a prompt actually uses and the rest are read on demand. For models with experts the defaults become `--cache-policy lfu` and `--prefill-batch 512`. In both cases choose `--memory` so the rest of the system keeps enough memory.
-
-## Performance
-
-Tokens per second on an Apple M4 Pro with 24 GB and 8 threads. See [benchmarks](docs/benchmarks.md) for prefill, memory, method and raw data.
-
-| Kind | Workload | Libellula | llama.cpp | Colibri |
-|---|---|---:|---:|---:|
-| Dense | Qwen3-0.6B, decode after a short prompt | 169 to 196 | 217 to 225 | 51 to 52 |
-| Dense | Qwen3-0.6B, prefill of a 601-token prompt | 392 | 925 | 186 |
-| Dense | Ministral 3 3B, decode, cached / 256 MiB budget | 50 / 5.7 | 73 | not supported |
-| MoE | Qwen3-30B-A3B, decode, 7.6 GiB peak RSS | 11.3 to 17.1 | no token in 20 min | 8.6 to 10.4 |
 
 ## Development
 
 ```sh
 make setup    # needs Lefthook 2 (brew install lefthook); installs cargo-llvm-cov and the Git hooks
 make check    # format, Clippy, tests and 100% line and function coverage
-make help     # every other target: validation against reference outputs, benchmarks, packaging
+make help     # every other target: fuzzing, Metal checks, packaging
 ```
 
 Commits follow Conventional Commits, and the Git hooks refuse direct commits to `main`. CI runs `make check` and a packaging smoke test on macOS and Linux, the tests on Windows, the i8mm kernels on an emulated Arm CPU and `cargo deny`, and fuzzes the GGUF, safetensors and ONNX parsers. See [architecture](docs/architecture.md) for the design and its limits, [contributing](CONTRIBUTING.md) before opening a pull request and the [security policy](SECURITY.md) to report a vulnerability.

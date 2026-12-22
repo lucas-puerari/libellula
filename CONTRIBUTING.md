@@ -19,21 +19,13 @@ The model parsers read files from untrusted sources. A change to `crates/gguf` o
 
 The workspace denies `unsafe`. The only exceptions are the Arm kernels in `crates/cpu/src/q8/neon.rs` and `crates/cpu/src/q8/i8mm.rs`; see [architecture](docs/architecture.md) before touching them.
 
-## Correctness against references
+## Correctness
 
-Unit tests use synthetic models. A change to loading, tokenization, numerics or a kernel must also pass the reference checks for the formats it touches, each against an independent implementation. Dense and mixture-of-experts models get equal weight: a change to a shared path is checked on both.
-
-| Area | Targets |
-|---|---|
-| GGUF | `make validate-qwen` (dense), `make validate-generation` (Ministral 3 3B, local file) |
-| Safetensors and MLX | `make validate-safetensors` (dense), `make validate-moe-safetensors` (MoE) |
-| ONNX | `make validate-onnx`, `make validate-onnx-builder` (dense), `make validate-onnx-moe` and `make validate-onnx-moe-export` (MoE) |
-
-The `fetch-*` and `export-*` targets download or build the pinned inputs; the MoE ones need several GB of disk. [Architecture](docs/architecture.md#validation) describes what each check compares and its tolerance.
+Tests build synthetic models in code and do not depend on any published checkpoint. A change to loading, tokenization, numerics or a kernel comes with tests that construct the inputs it reads and the outputs it must produce. Dense and mixture-of-experts models get equal weight: a change to a shared path is tested on both.
 
 ## Performance claims
 
-A pull request that claims a speedup states the hardware, the exact commands and the median of several runs, measured against `main` on the same machine in alternating runs, with the raw output. `libellula benchmark inference --csv` writes one row per run; [benchmarks](docs/benchmarks.md) shows the method used for the published numbers.
+A pull request that claims a speedup states the hardware, the model, the exact commands and the median of several runs, measured against `main` on the same machine in alternating runs, with the raw output. `libellula benchmark inference --csv` writes one row per run.
 
 ## Branches, commits and pull requests
 
@@ -41,7 +33,7 @@ A pull request that claims a speedup states the hardware, the exact commands and
 - Commit messages follow [Conventional Commits](https://www.conventionalcommits.org).
 - One change per pull request. Pull requests are squash-merged after CI passes.
 - Update the README, `docs/architecture.md` and the `[Unreleased]` section of `CHANGELOG.md` when behavior a user sees changes.
-- Do not commit models, binaries or benchmark output other than the data behind `docs/benchmarks.md`.
+- Do not commit models, binaries or benchmark output, and no scripts that download data or drive other engines.
 
 ## License
 

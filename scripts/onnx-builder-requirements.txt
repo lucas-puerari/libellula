@@ -1,9 +1,0 @@
-# The ONNX Runtime GenAI builder that scripts/export-onnx.sh pins. The
-# references in crates/inference/tests/onnx.rs hold for exports made with
-# exactly these versions: other builders may quantize or name differently.
-onnxruntime-genai==0.20.0
-onnxruntime==1.32.0
-onnx==1.23.2
-onnx-ir==1.2.0
-torch==2.15.0
-transformers==5.27.1

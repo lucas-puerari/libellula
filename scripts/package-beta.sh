@@ -30,14 +30,9 @@ dist = Path("target/dist")
 dist.mkdir(parents=True, exist_ok=True)
 epoch = int(os.environ.get("SOURCE_DATE_EPOCH", "0"))
 
-files = {exe: binary, "README.md": Path("README.md"), "CHANGELOG.md": Path("CHANGELOG.md"),
-         "scripts/fetch-qwen.sh": Path("scripts/fetch-qwen.sh")}
-for script in ["benchmark-beta.py", "benchmark-datapoint.py", "benchlib.py", "colibri-cpu.py",
-               "llama-cpu.cpp"]:
-    path = Path("scripts") / script
-    files[path.as_posix()] = path
+files = {exe: binary, "README.md": Path("README.md"), "CHANGELOG.md": Path("CHANGELOG.md")}
 for path in Path("docs").rglob("*"):
-    if path.suffix in {".md", ".csv"}:
+    if path.suffix == ".md":
         files[path.as_posix()] = path
 for path in [*Path(".").glob("LICENSE*"), *Path(".").glob("NOTICE*")]:
     if path.is_file():
@@ -69,7 +64,7 @@ with tempfile.TemporaryDirectory(dir=dist) as staging:
                     sys.exit(f"Expected a regular release input at {path}")
                 info = tarfile.TarInfo(f"{name}/{entry}")
                 info.size = path.stat().st_size
-                info.mode = 0o755 if entry in (exe, "scripts/fetch-qwen.sh") else 0o644
+                info.mode = 0o755 if entry == exe else 0o644
                 info.mtime = epoch
                 with path.open("rb") as source:
                     tar.addfile(info, source)
