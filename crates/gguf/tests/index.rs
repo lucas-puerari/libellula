@@ -182,7 +182,7 @@ fn limits_nested_metadata_arrays() {
 
 #[test]
 fn reads_model_settings_in_any_order_without_touching_tensor_payloads() {
-    let mut v = header(1, 17);
+    let mut v = header(1, 19);
     key(&mut v, "custom.embedding_length", 4);
     v.extend(4_u32.to_le_bytes());
     key(&mut v, "custom.rope.freq_base", 6);
@@ -217,6 +217,10 @@ fn reads_model_settings_in_any_order_without_touching_tensor_payloads() {
     }
     key(&mut v, "tokenizer.ggml.add_bos_token", 7);
     v.push(1);
+    key(&mut v, "split.count", 2);
+    v.extend(3_u16.to_le_bytes());
+    key(&mut v, "split.tensors.count", 5);
+    v.extend(70000_i32.to_le_bytes());
     key(&mut v, "tokenizer.ggml.token_type", 9);
     v.extend(5_u32.to_le_bytes());
     v.extend(3_u64.to_le_bytes());
@@ -252,6 +256,8 @@ fn reads_model_settings_in_any_order_without_touching_tensor_payloads() {
     assert_eq!(settings.integers["tokenizer.ggml.bos_token_id"], 1);
     assert_eq!(settings.integers["tokenizer.ggml.eos_token_id"], 2);
     assert_eq!(settings.integers["tokenizer.ggml.add_bos_token"], 1);
+    assert_eq!(settings.integers["split.count"], 3);
+    assert_eq!(settings.integers["split.tensors.count"], 70000);
     assert_eq!(settings.floats["custom.rope.freq_base"], 10000.);
     assert_eq!(settings.strings["custom.rope.scaling.type"], "yarn");
     assert_eq!(settings.strings["tokenizer.ggml.pre"], "tekken");

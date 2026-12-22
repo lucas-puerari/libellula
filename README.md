@@ -41,7 +41,7 @@ libellula inspect hardware
 
 Sizes accept bytes or a B, KiB, MiB or GiB suffix. `benchmark inference` reports time to first token, prefill and decode rates, bytes read, cache hits and peak RSS.
 
-A model is a GGUF file, a safetensors directory as published on Hugging Face or by MLX (`config.json`, `tokenizer.json` and `model.safetensors`, or shards listed in `model.safetensors.index.json`) or an ONNX Runtime GenAI directory (`config.json`, `tokenizer.json` and `model.onnx`, with inline or external data). The ONNX Runtime GenAI builder does not write `config.json`: copy it from the source model.
+A model is a GGUF file (for a split one, its first part), a safetensors directory as published on Hugging Face or by MLX (`config.json`, `tokenizer.json` and `model.safetensors`, or shards listed in `model.safetensors.index.json`) or an ONNX Runtime GenAI directory (`config.json`, `tokenizer.json` and `model.onnx`, with inline or external data). The ONNX Runtime GenAI builder does not write `config.json`: copy it from the source model.
 
 | Format | Dense | Mixture of experts | Weights |
 |---|---|---|---|

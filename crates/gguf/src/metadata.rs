@@ -75,7 +75,8 @@ pub(super) fn read(
     Ok(meta)
 }
 
-/// Inference metadata indexed by full GGUF keys. Boolean settings use 0/1.
+/// Inference metadata indexed by full GGUF keys. Boolean settings use 0/1
+/// and negative integers keep their 32-bit pattern.
 /// The vocabulary and merge lists preserve the on-disk token and rank order.
 #[derive(Debug, Default)]
 pub struct ModelMetadata {
@@ -133,8 +134,11 @@ impl ModelMetadata {
                 *remaining -= value.len() as u64;
                 self.strings.insert(key, value);
             }
-            _ if kind == UINT32 => {
+            _ if matches!(kind, UINT32 | INT32) => {
                 self.integers.insert(key, input.read_u32::<Le>()?);
+            }
+            _ if kind == UINT16 => {
+                self.integers.insert(key, input.read_u16::<Le>()?.into());
             }
             _ if kind == FLOAT32 => {
                 self.floats.insert(key, input.read_f32::<Le>()?);
