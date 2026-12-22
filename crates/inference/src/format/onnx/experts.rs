@@ -24,7 +24,7 @@ pub(super) fn experts(
     let unsupported = || format!("unsupported QMoE {} in the ONNX graph", node.name);
     let int = |key: &str| config[key].as_u64().unwrap_or(0);
     let (experts, hidden, dim) = (
-        int("num_experts"),
+        int("num_experts").max(int("num_local_experts")),
         int("moe_intermediate_size"),
         int("hidden_size"),
     );

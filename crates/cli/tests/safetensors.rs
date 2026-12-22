@@ -485,7 +485,7 @@ fn rejects_unsupported_or_inconsistent_configs() {
 #[test]
 fn rejects_unsupported_tokenizers() {
     broken(
-        |m| m.tokenizer["model"]["type"] = json!("Unigram"),
+        |m| m.tokenizer["model"]["type"] = Value::Null,
         "expected a byte-level BPE",
     );
     broken(
@@ -517,6 +517,42 @@ fn rejects_unsupported_tokenizers() {
         &["--prompt", "ab", "--max-tokens", "1"],
     );
     assert!(ok && text.contains("Prompt IDs [5]"), "{text}");
+}
+
+#[test]
+fn other_tokenizers_accept_only_token_ids() {
+    let ids = ["--ids", "0,5", "--max-tokens", "3"];
+    let mut model = Model::build("qwen3");
+    let (ok, expected) = generate(model.save().path(), &ids);
+    assert!(ok, "{expected}");
+    model.tokenizer["model"] = json!({"type": "Unigram", "vocab": [["a", 0.0]]});
+    let (ok, text) = generate(model.save().path(), &ids);
+    let generated = |out: &str| {
+        out.lines()
+            .find(|l| l.contains("Generated IDs"))
+            .map(str::to_owned)
+    };
+    assert!(ok && generated(&text).is_some(), "{text}");
+    assert_eq!(generated(&text), generated(&expected));
+    let (ok, text) = generate(model.save().path(), &["--prompt", "a", "--max-tokens", "1"]);
+    assert!(!ok && text.contains("use --ids"), "{text}");
+}
+
+#[test]
+fn reads_the_newer_name_of_the_expert_count() {
+    let ids = ["--ids", "0,5", "--max-tokens", "3"];
+    let mut model = Model::build("qwen3_moe");
+    let (ok, expected) = generate(model.save().path(), &ids);
+    assert!(ok, "{expected}");
+    model.config["num_local_experts"] = model.config["num_experts"].take();
+    let (ok, text) = generate(model.save().path(), &ids);
+    let generated = |out: &str| {
+        out.lines()
+            .find(|l| l.contains("Generated IDs"))
+            .map(str::to_owned)
+    };
+    assert!(ok && generated(&text).is_some(), "{text}");
+    assert_eq!(generated(&text), generated(&expected));
 }
 
 #[test]

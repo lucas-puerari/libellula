@@ -95,6 +95,8 @@ pub(crate) fn metadata(dir: &Path, config: &Value, arch: &str) -> Result<ModelMe
         ("num_key_value_heads", "attention.head_count_kv"),
         ("max_position_embeddings", "context_length"),
         ("head_dim", "attention.key_length"),
+        // Newer configs rename num_experts.
+        ("num_local_experts", "expert_count"),
         ("num_experts", "expert_count"),
         ("num_experts_per_tok", "expert_used_count"),
         ("moe_intermediate_size", "expert_feed_forward_length"),
@@ -128,12 +130,15 @@ pub(crate) fn metadata(dir: &Path, config: &Value, arch: &str) -> Result<ModelMe
     Ok(meta)
 }
 
-/// Byte-level BPE vocabulary and merges, padded to the embedding rows.
+/// Byte-level BPE vocabulary and merges, padded to the embedding rows. Other
+/// tokenizer models leave the vocabulary empty, so prompts must be token IDs.
 fn vocabulary(tokenizer: &Value, vocab: usize, meta: &mut ModelMetadata) -> Result<()> {
     let model = &tokenizer["model"];
     let invalid = || "unsupported tokenizer.json, expected a byte-level BPE model";
-    if model["type"] != "BPE" {
-        return Err(invalid().into());
+    match model["type"].as_str() {
+        Some("BPE") => {}
+        Some(_) => return Ok(()),
+        None => return Err(invalid().into()),
     }
     let mut tokens: Vec<Option<String>> = vec![None; vocab];
     let added = tokenizer["added_tokens"].as_array().map(Vec::as_slice);
