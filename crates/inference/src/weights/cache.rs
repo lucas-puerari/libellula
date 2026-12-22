@@ -61,6 +61,16 @@ impl History {
     }
 }
 
+/// A buffer of `size` bytes to overwrite: an evicted matrix of the same size,
+/// whose pages are already mapped, or new zeroed memory. The system maps new
+/// pages on first write, so the threads that read into them share that cost.
+fn buffer(size: usize, spare: &mut Vec<Vec<u8>>) -> Vec<u8> {
+    match spare.iter().position(|data| data.len() == size) {
+        Some(i) => spare.swap_remove(i),
+        None => vec![0; size],
+    }
+}
+
 /// A cache belongs to one immutable model. Store at most 131,072 matrices.
 /// Adaptive policy uses the last 4,096 eligible accesses for admission.
 #[derive(Debug)]
@@ -157,16 +167,16 @@ impl WeightCache {
         // Compare only prior accesses. Counting the current miss first
         // would favor each incoming matrix during a cyclic scan when the
         // history window is not a multiple of the scan length.
-        let admitted = self.make_space(key, size, 0);
+        let mut spare = Vec::new();
+        let admitted = self.make_space(key, size, 0, &mut spare);
         if self.policy == CachePolicy::Adaptive {
             self.history.record(key);
         }
         if !admitted {
             return Ok(None);
         }
-        let mut data = Vec::new();
-        data.try_reserve_exact(size).map_err(io::Error::other)?;
-        data.resize(size, 0);
+        let mut data = buffer(size, &mut spare);
+        drop(spare);
         reader.read_exact(&mut data)?;
         self.clock = self.clock.saturating_add(1);
         self.used += size;
@@ -210,6 +220,7 @@ impl WeightCache {
         let mut chosen: Vec<(u64, usize)> = Vec::new();
         let mut seen = HashSet::new();
         let mut reserved = 0;
+        let mut spare = Vec::new();
         for &(key, size) in spans {
             if self.entries.contains_key(&key) || !seen.insert(key) {
                 continue;
@@ -218,7 +229,7 @@ impl WeightCache {
                 continue;
             }
             // Chosen matrices are not entries yet, so they are never victims.
-            let admitted = self.make_space(key, size, chosen.len());
+            let admitted = self.make_space(key, size, chosen.len(), &mut spare);
             if self.policy == CachePolicy::Adaptive {
                 self.history.record(key);
             }
@@ -230,24 +241,26 @@ impl WeightCache {
             }
         }
         self.used -= reserved;
-        self.publish(file, &chosen, threads)
+        self.publish(file, &chosen, spare, threads)
     }
 
-    /// Read every span concurrently, then insert all of them as entries
-    /// whose first access is not yet counted.
+    /// Read every span concurrently, into the `spare` buffers where they
+    /// fit, then insert all of them as entries whose first access is not yet
+    /// counted.
     fn publish(
         &mut self,
         file: &impl ReadAt,
         chosen: &[(u64, usize)],
+        mut spare: Vec<Vec<u8>>,
         threads: usize,
     ) -> io::Result<(usize, u64)> {
-        let mut buffers = Vec::with_capacity(chosen.len());
-        for &(_, size) in chosen {
-            let mut data = Vec::new();
-            data.try_reserve_exact(size).map_err(io::Error::other)?;
-            data.resize(size, 0);
-            buffers.push(data);
+        // Usual once the experts in use are resident. Starts no threads.
+        if chosen.is_empty() {
+            return Ok((0, 0));
         }
+        let sizes = chosen.iter().map(|&(_, size)| size);
+        let mut buffers: Vec<_> = sizes.map(|size| buffer(size, &mut spare)).collect();
+        drop(spare);
         let mut pieces = Vec::new();
         for (&(offset, _), data) in chosen.iter().zip(&mut buffers) {
             for (i, piece) in data.chunks_mut(PRELOAD_CHUNK).enumerate() {
@@ -258,7 +271,7 @@ impl WeightCache {
         let queue = Mutex::new(pieces.into_iter());
         let next = || queue.lock().unwrap().next();
         std::thread::scope(|scope| {
-            let workers: Vec<_> = (0..threads.clamp(1, pieces_len.max(1)))
+            let workers: Vec<_> = (0..threads.clamp(1, pieces_len))
                 .map(|_| {
                     scope.spawn(|| {
                         while let Some((offset, piece)) = next() {
@@ -288,8 +301,16 @@ impl WeightCache {
         Ok((chosen.len(), bytes))
     }
 
+    /// Evict what the policy allows until `size` bytes fit, or evict nothing
+    /// and return false. The buffers of the victims go to `spare`.
     /// `pending` counts admitted matrices that are not entries yet.
-    fn make_space(&mut self, key: u64, size: usize, pending: usize) -> bool {
+    fn make_space(
+        &mut self,
+        key: u64,
+        size: usize,
+        pending: usize,
+        spare: &mut Vec<Vec<u8>>,
+    ) -> bool {
         let free = self.budget - self.used;
         if size <= free && self.entries.len() + pending < MAX_ENTRIES {
             return true;
@@ -344,7 +365,8 @@ impl WeightCache {
             return false;
         }
         for &(_, _, id, bytes) in &victims[..needed] {
-            self.entries.remove(&id);
+            let victim = self.entries.remove(&id);
+            spare.extend(victim.and_then(|entry| Arc::into_inner(entry.data)));
             self.used -= bytes;
         }
         true
