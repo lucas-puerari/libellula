@@ -73,6 +73,7 @@ On an Apple M4 Pro with 24 GB of RAM, `--memory 8GiB` and 8 threads. Medians of 
 | Gemma 4 26B A4B Q4_K_M | mixture of experts | 15.8 GiB | 3.5 s | 7.48 tokens/s | 7.5 GiB |
 | Qwen3 30B A3B Q4_K_M | mixture of experts | 17.3 GiB | 1.7 s | 12.1 tokens/s | 7.5 GiB |
 | Qwen4 35B A3B Q6_K | mixture of experts | 49.7 GiB | 3.5 s | 7.00 tokens/s | 7.7 GiB |
+| GLM-4.5-Air Q4_K_M | mixture of experts | 68.0 GiB | 15.7 s | 0.31 tokens/s | 7.8 GiB |
 
 [Benchmarks](docs/benchmarks.md) shows how memory, cache policy, threads, reads and prefill batch change these numbers, with the exact files (revision and SHA-256), commands and raw data.
 

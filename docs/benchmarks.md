@@ -1,6 +1,6 @@
 # Benchmarks
 
-What Libellula does with dense and mixture-of-experts models, from one that fits in memory to two about twice as large as the RAM of the machine. One table compares all but one of them at three memory budgets; then one dense and one mixture-of-experts model show what each option changes. The numbers describe these files on this machine: they are not a ranking of models or engines.
+What Libellula does with dense and mixture-of-experts models, from one that fits in memory to one almost three times as large as the RAM of the machine. One table compares all but one of them at three memory budgets; then one dense and one mixture-of-experts model show what each option changes. The numbers describe these files on this machine: they are not a ranking of models or engines.
 
 With `--memory 8GiB` and the default cache policy (the Muse Glimmer row comes from its own section, with 6 GiB of cache and three generated tokens):
 
@@ -13,6 +13,7 @@ With `--memory 8GiB` and the default cache policy (the Muse Glimmer row comes fr
 | Gemma 4 26B A4B Q4_K_M | mixture of experts | 15.8 GiB | 3.5 s | 7.48 tokens/s | 7.5 GiB |
 | Qwen3 30B A3B Q4_K_M | mixture of experts | 17.3 GiB | 1.7 s | 12.1 tokens/s | 7.5 GiB |
 | Qwen4 35B A3B Q6_K | mixture of experts | 49.7 GiB | 3.5 s | 7.00 tokens/s | 7.7 GiB |
+| GLM-4.5-Air Q4_K_M | mixture of experts | 68.0 GiB | 15.7 s | 0.31 tokens/s | 7.8 GiB |
 
 ## Models
 
@@ -45,11 +46,17 @@ With `--memory 8GiB` and the default cache policy (the Muse Glimmer row comes fr
   - File: `Qwen4-35B-A3B-Q6_K.gguf`, 53,339,214,112 bytes (49.7 GiB)
   - SHA-256: `2b424fdbea8fdc8ca74bd3ebf5b2558c987c33fb083607d331eb07c795fc784d`
 
-Every license is Apache-2.0. About 20 GiB of the Qwen4 file is a table of n-gram embeddings that Libellula reads by row, so its size overstates the weights a token needs.
+- **GLM-4.5-Air**, mixture of experts, architecture `glm4moe`, from [`zai-org/GLM-4.5-Air`](https://huggingface.co/zai-org/GLM-4.5-Air)
+  - Repository: [`unsloth/GLM-4.5-Air-GGUF`](https://huggingface.co/unsloth/GLM-4.5-Air-GGUF/tree/506d64aa8c5cfe9dbbf00bc7a15739438f83204d), revision `506d64aa8c5cfe9dbbf00bc7a15739438f83204d`
+  - Files, 72,975,748,384 bytes together (68.0 GiB):
+    - `Q4_K_M/GLM-4.5-Air-Q4_K_M-00001-of-00002.gguf`, 50,000,746,752 bytes, SHA-256 `3e7e5d25a6db33b7c90f8c5203d6f490d6c0a4f04a46f228af0e33727db5df5e`
+    - `Q4_K_M/GLM-4.5-Air-Q4_K_M-00002-of-00002.gguf`, 22,975,001,632 bytes, SHA-256 `ac6e50523d45c53faf3bf72d8fe109f3dd54bc6abe98a7773a3636112ead82a6`
+
+The license is MIT for GLM-4.5-Air and Apache-2.0 for the others. About 20 GiB of the Qwen4 file is a table of n-gram embeddings that Libellula reads by row, so its size overstates the weights a token needs.
 
 ## Setup
 
-- **Libellula** 0.1.0, built with `cargo build --release --locked` and rustc 1.98.1: commit `6fa17c4334046a1eb33ee03b9119e39b30373e14` for the comparison, `cbb4cf10d902fe9d6cc0c709abca36c361f2d9b5` for the two detailed sections and every Muse Glimmer number.
+- **Libellula** 0.1.0, built with `cargo build --release --locked` and rustc 1.98.1: commit `6fa17c4334046a1eb33ee03b9119e39b30373e14` for the comparison (`13332cf5bca1abf71ebda7d7169e2fdb95561dae`, which adds its architecture, for GLM-4.5-Air), `cbb4cf10d902fe9d6cc0c709abca36c361f2d9b5` for the two detailed sections and every Muse Glimmer number.
 - **Machine:** Apple M4 Pro, 12 CPU cores, 24 GB of RAM, internal SSD, macOS 15.5, on AC power.
 - **Runs:** one process at a time. After a discarded warm-up, each configuration ran once per round for three rounds, and the rounds started at different points of the list. Tables show the median of three.
 - **Not controlled:** other applications were open and 6 to 15 GB of swap was in use, recorded per run in the CSV files. The OS page cache was not cleared, so some reads came from RAM. A few runs slowed down several times over; the raw data keeps them.
@@ -110,12 +117,19 @@ TTFT is the time to the first token, setup included. Decode is the rate of the t
 | Qwen4 35B A3B | 8GiB | `adaptive` | 4.0 s | 6.49 tokens/s | 6.38 to 6.55 | 12.1 GiB | 6.9 GiB |
 | Qwen4 35B A3B | 12GiB | `lfu` | 4.2 s | 7.16 tokens/s | 6.67 to 7.78 | 9.4 GiB | 7.6 GiB |
 | Qwen4 35B A3B | 12GiB | `adaptive` | 4.3 s | 7.38 tokens/s | 7.26 to 7.48 | 9.4 GiB | 7.6 GiB |
+| GLM-4.5-Air | 4GiB | `lfu` | 15.3 s | 0.56 tokens/s | 0.37 to 0.56 | 275.8 GiB | 4.5 GiB |
+| GLM-4.5-Air | 4GiB | `adaptive` | 15.9 s | 0.76 tokens/s | 0.67 to 0.82 | 192.3 GiB | 4.4 GiB |
+| GLM-4.5-Air | 8GiB | `lfu` | 15.7 s | 0.31 tokens/s | 0.29 to 0.31 | 275.8 GiB | 7.8 GiB |
+| GLM-4.5-Air | 8GiB | `adaptive` | 15.8 s | 0.70 tokens/s | 0.63 to 0.80 | 116.5 GiB | 7.3 GiB |
+| GLM-4.5-Air | 12GiB | `lfu` | 19.8 s | 0.30 tokens/s | 0.25 to 0.31 | 106.5 GiB | 7.9 GiB |
+| GLM-4.5-Air | 12GiB | `adaptive` | 15.6 s | 0.37 tokens/s | 0.30 to 0.40 | 95.2 GiB | 7.4 GiB |
 
 Each model generated the same tokens in every configuration.
 
 - **Mixture of experts and dense models of similar size** differ by more than an order of magnitude: a token uses a few experts of the first and every weight of the second.
-- **The default `lfu`** never hits on Gemma 4 and Qwen4 at 4GiB, where one token cycles through more weights than the cache holds. `adaptive` is 2.7 and 3.0 times faster there. At 8GiB `lfu` is about 8% faster on both. On Qwen3 the two are within the noise.
+- **The default `lfu`** never hits on Gemma 4 and Qwen4 at 4GiB, nor on GLM-4.5-Air at 4GiB and 8GiB, where one token cycles through more weights than the cache holds. `adaptive` is 2.7 and 3.0 times faster on the first two, and 1.4 and 2.3 times on GLM-4.5-Air. At 8GiB `lfu` is about 8% faster on Gemma 4 and Qwen4. On Qwen3 the two are within the noise.
 - **More memory does not speed up the dense models of 17 to 18 GiB**, although they read about half as much. Their files are smaller than the RAM, so repeated reads may come from the OS page cache, and a smaller budget leaves it more room. The same may be why Qwen3 30B A3B is not slower at 4GiB. The runs do not measure how much came from that cache, so this is a likely cause, not a verified one.
+- **GLM-4.5-Air was slower with 12GiB** than with less, although it read less. Its runs varied more than the others, with 9 to 13 GB of swap in use, so memory pressure is a possible cause; the runs do not establish it.
 
 ## Dense: Muse Glimmer 1.5 30B
 
