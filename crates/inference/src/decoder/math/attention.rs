@@ -129,13 +129,13 @@ pub(crate) fn merge(partials: &[f32], stride: usize, head_dim: usize, out: &mut 
     }
 }
 
-/// All chunks of one KV head for the query heads that share it, merged in
-/// key order. `source` holds keys, values and the KV width.
+/// All chunks of one KV head for the query heads that share it, over cached
+/// positions `first..count`, merged in key order. `source` holds keys, values and the KV width.
 fn attend_kv(
     queries: &[f32],
     (keys, values, width): (&[f32], &[f32], usize),
     kv: usize,
-    count: usize,
+    (first, count): (usize, usize),
     head_dim: usize,
     scale: f32,
     out: &mut [f32],
@@ -143,10 +143,10 @@ fn attend_kv(
     let stride = partial_len(head_dim);
     let heads = queries.len() / head_dim;
     let per_chunk = heads * stride;
-    let mut partials = vec![0.0; count.div_ceil(KEY_CHUNK) * per_chunk];
+    let mut partials = vec![0.0; (count - first).div_ceil(KEY_CHUNK) * per_chunk];
     // Layout: [chunk][head][partial].
     for (chunk, part) in partials.chunks_exact_mut(per_chunk).enumerate() {
-        let from = chunk * KEY_CHUNK;
+        let from = first + chunk * KEY_CHUNK;
         let range = (from, (from + KEY_CHUNK).min(count));
         attend_partial(
             queries,
@@ -213,12 +213,20 @@ impl KvCache {
         Arc::make_mut(&mut self.values).extend_from_slice(v);
     }
 
-    /// Attend all query heads over the first `count` cached positions.
-    /// Consecutive query heads share a KV head.
-    pub fn attend_prefix(&self, q: &[f32], count: usize, head_dim: usize, scale: f32) -> Vec<f32> {
+    /// Attend all query heads over the first `count` cached positions, or
+    /// the last `window` of them. Consecutive query heads share a KV head.
+    pub fn attend_prefix(
+        &self,
+        q: &[f32],
+        count: usize,
+        window: Option<usize>,
+        head_dim: usize,
+        scale: f32,
+    ) -> Vec<f32> {
         assert!(head_dim > 0 && self.width.is_multiple_of(head_dim));
         assert!(!q.is_empty() && q.len().is_multiple_of(self.width));
         assert!(count > 0 && count <= self.len());
+        let visible = (window_start(count, window), count);
         let mut output = vec![0.0; q.len()];
         let span = q.len() / (self.width / head_dim);
         for (kv, (queries, result)) in q
@@ -227,7 +235,7 @@ impl KvCache {
             .enumerate()
         {
             let source = (&self.keys[..], &self.values[..], self.width);
-            attend_kv(queries, source, kv, count, head_dim, scale, result);
+            attend_kv(queries, source, kv, visible, head_dim, scale, result);
         }
         output
     }
@@ -249,31 +257,41 @@ impl KvCache {
         scale: f32,
     ) -> Vec<f32> {
         self.append(k, v);
-        self.attend_prefix(q, self.len(), head_dim, scale)
+        self.attend_prefix(q, self.len(), None, head_dim, scale)
     }
 }
 
+/// First cached position a query sees when `count` positions precede or
+/// equal its own and it attends to at most the last `window`.
+fn window_start(count: usize, window: Option<usize>) -> usize {
+    window.map_or(0, |w| count.saturating_sub(w))
+}
+
 /// Attend each of `queries`, at absolute positions `pos..`, to its causal
-/// prefix in `cache`. Uses the pool once the total query-key work reaches
+/// prefix in `cache`, or to the last `window` positions of that prefix. Uses the pool once the total query-key work reaches
 /// `parallel_from` multiply-adds. Both paths split keys into the same
 /// chunks, so the result does not depend on the pool or its thread count.
+#[allow(clippy::too_many_arguments)]
 pub fn attend_batch(
     pool: Option<&mut CpuPool>,
     cache: &KvCache,
     queries: Vec<Vec<f32>>,
     pos: usize,
+    window: Option<usize>,
     head_dim: usize,
     scales: Vec<f32>,
     parallel_from: usize,
 ) -> Vec<Vec<f32>> {
     assert!(!queries.is_empty() && queries.len() == scales.len());
     let q_width = queries[0].len();
-    let work: usize = (0..queries.len()).map(|i| (pos + i + 1) * q_width).sum();
+    let visible = move |i: usize| (window_start(pos + i + 1, window), pos + i + 1);
+    let keys_seen = move |i: usize| visible(i).1 - visible(i).0;
+    let work: usize = (0..queries.len()).map(|i| keys_seen(i) * q_width).sum();
     let Some(pool) = pool.filter(|p| p.threads() > 1 && work >= parallel_from) else {
         return queries
             .iter()
             .enumerate()
-            .map(|(i, q)| cache.attend_prefix(q, pos + i + 1, head_dim, scales[i]))
+            .map(|(i, q)| cache.attend_prefix(q, pos + i + 1, window, head_dim, scales[i]))
             .collect();
     };
     let (keys, values, kv_width) = cache.shared();
@@ -299,7 +317,7 @@ pub fn attend_batch(
                 let mut result = vec![0.0; span];
                 let source = (&keys[..], &values[..], kv_width);
                 let q = &queries[i][kv * span..(kv + 1) * span];
-                attend_kv(q, source, kv, pos + i + 1, head_dim, scales[i], &mut result);
+                attend_kv(q, source, kv, visible(i), head_dim, scales[i], &mut result);
                 let base = i * q_width + kv * span;
                 for (slot, v) in output[base..base + span].iter().zip(result) {
                     slot.store(v.to_bits(), Ordering::Relaxed);
@@ -320,7 +338,7 @@ pub fn attend_batch(
     let mut first = Vec::with_capacity(batch + 1);
     first.push(0);
     for i in 0..batch {
-        first.push(first[i] + (pos + i + 1).div_ceil(KEY_CHUNK) * kv_heads);
+        first.push(first[i] + keys_seen(i).div_ceil(KEY_CHUNK) * kv_heads);
     }
     let tasks = first[batch];
     let partials: Arc<Vec<AtomicU32>> = Arc::new(
@@ -339,8 +357,8 @@ pub fn attend_batch(
             let local = task - first[i];
             // Chunk-major within a position: [chunk][kv head].
             let (chunk, kv) = (local / kv_heads, local % kv_heads);
-            let count = pos + i + 1;
-            let from = chunk * KEY_CHUNK;
+            let (start, count) = visible(i);
+            let from = start + chunk * KEY_CHUNK;
             let mut result = vec![0.0; group * stride];
             attend_partial(
                 &queries[i][kv * span..(kv + 1) * span],
@@ -363,7 +381,7 @@ pub fn attend_batch(
     let load = |slot: &AtomicU32| f32::from_bits(slot.load(Ordering::Relaxed));
     let mut output = vec![vec![0.0; q_width]; batch];
     for (i, out) in output.iter_mut().enumerate() {
-        let chunks = (pos + i + 1).div_ceil(KEY_CHUNK);
+        let chunks = keys_seen(i).div_ceil(KEY_CHUNK);
         for (h, head) in out.chunks_exact_mut(head_dim).enumerate() {
             let (kv, g) = (h / group, h % group);
             let mut parts = Vec::with_capacity(chunks * stride);

@@ -17,6 +17,9 @@ const UINT64: u32 = 10;
 const INT64: u32 = 11;
 const FLOAT64: u32 = 12;
 
+/// Longest array kept as a model setting; longer ones are skipped.
+const MAX_ARRAY: u64 = 4096;
+
 pub(super) trait Source: Read + Seek {}
 impl<R: Read + Seek> Source for R {}
 pub(super) struct Metadata {
@@ -79,6 +82,8 @@ pub struct ModelMetadata {
     pub integers: HashMap<String, u32>,
     pub floats: HashMap<String, f32>,
     pub strings: HashMap<String, String>,
+    /// Boolean arrays, such as per-layer settings, as 0/1.
+    pub arrays: HashMap<String, Vec<u64>>,
     pub tokens: Vec<String>,
     pub merges: Vec<String>,
 }
@@ -96,6 +101,7 @@ impl ModelMetadata {
         if self.integers.contains_key(&key)
             || self.floats.contains_key(&key)
             || self.strings.contains_key(&key)
+            || self.arrays.contains_key(&key)
         {
             return Err(invalid("duplicate GGUF model setting"));
         }
@@ -131,6 +137,16 @@ impl ModelMetadata {
             }
             _ if kind == FLOAT32 => {
                 self.floats.insert(key, input.read_f32::<Le>()?);
+            }
+            _ if kind == ARRAY => {
+                let item = input.read_u32::<Le>()?;
+                let count = input.read_u64::<Le>()?;
+                if item != BOOL || count > MAX_ARRAY {
+                    return skip(input, item, count, 1);
+                }
+                charge(remaining, count * size_of::<u64>() as u64)?;
+                let values = (0..count).map(|_| input.read_u8().map(u64::from));
+                self.arrays.insert(key, values.collect::<io::Result<_>>()?);
             }
             _ => return skip(input, kind, 1, 0),
         }

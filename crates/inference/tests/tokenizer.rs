@@ -77,3 +77,28 @@ fn rejects_broken_vocabularies_and_merge_tables() {
         assert!(make(&["a", "b", "ab"], merges).is_err());
     }
 }
+
+#[test]
+fn gpt4o_keeps_three_digits_contractions_and_whole_tokens() {
+    let strings = |ts: &[&str]| ts.iter().map(|t| t.to_string()).collect();
+    let t = Tokenizer::new_gpt4o(
+        strings(&[
+            "a", "B", "'", "s", "1", "Ġ", "12", "111", "aB", "'s", "a's", "s1",
+        ]),
+        strings(&["1 2", "' s", "a B", "s 1"]),
+    );
+    // "12" needs a token "2": a merge of unknown symbols is an error.
+    assert!(t.is_err());
+    let t = Tokenizer::new_gpt4o(
+        strings(&["a", "B", "'", "s", "1", "Ġ", "111", "aB", "'s", "a's", "s1"]),
+        strings(&["' s", "a B", "s 1"]),
+    )
+    .unwrap();
+    // No merge builds "111" or "a's": whole pieces win. Four digits split
+    // after three, and "aB" splits where the case rises.
+    assert_eq!(t.encode("1111").unwrap(), [6, 4]);
+    assert_eq!(t.encode("a's1").unwrap(), [9, 4]);
+    assert_eq!(t.encode("aB").unwrap(), [0, 1]);
+    assert_eq!(t.encode("B's").unwrap(), [1, 8]);
+    assert_eq!(t.encode("a  a").unwrap(), [0, 5, 5, 0]);
+}

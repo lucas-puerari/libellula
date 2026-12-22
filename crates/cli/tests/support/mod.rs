@@ -62,6 +62,9 @@ pub fn model(case: &str) -> NamedTempFile {
     if let Some(variant) = case.strip_prefix("qwen2:") {
         return qwen(variant, "qwen2");
     }
+    if let Some(variant) = case.strip_prefix("muse-glimmer:") {
+        return glimmer(variant);
+    }
     if let Some(variant) = case.strip_prefix("qwen3moe:") {
         return qwen(variant, "qwen3moe");
     }
@@ -181,6 +184,109 @@ pub fn model(case: &str) -> NamedTempFile {
             _ => 0,
         };
         m.tensor("blk.0.ffn_down.weight", &[256, 4], dtype, &down);
+    }
+    m.save()
+}
+
+/// Reproducible weights in `base - scale..base + scale`.
+struct Random(u64);
+
+impl Random {
+    fn values(&mut self, count: u64, base: f32, scale: f32) -> Vec<f32> {
+        (0..count)
+            .map(|_| {
+                self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1);
+                let unit = (self.0 >> 40) as f32 / (1 << 23) as f32 - 1.;
+                base + scale * unit
+            })
+            .collect()
+    }
+}
+
+// A Muse Glimmer decoder with random weights: five layers, of which the
+// fourth attends to everything and the others to the last four positions.
+fn glimmer(case: &str) -> NamedTempFile {
+    let arch = "muse-glimmer";
+    let mut m = Fixture::default();
+    m.text("general.architecture", arch);
+    for (name, value) in [
+        ("block_count", 5u32),
+        ("context_length", 128),
+        ("embedding_length", 8),
+        ("feed_forward_length", 12),
+        ("vocab_size", 8),
+        ("attention.head_count", 4),
+        ("attention.head_count_kv", 2),
+        ("attention.key_length", 4),
+        ("attention.value_length", 4),
+        (
+            "attention.sliding_window",
+            if case == "window" { 0 } else { 4 },
+        ),
+    ] {
+        m.key(&format!("{arch}.{name}"), 4);
+        m.meta.extend(value.to_le_bytes());
+    }
+    let cap = if case == "cap" { -1f32 } else { 3. };
+    let scale = if case == "scale" { f32::NAN } else { 0.5 };
+    for (name, value) in [
+        ("rope.freq_base", 10000f32),
+        ("attention.layer_norm_rms_epsilon", 1e-5),
+        ("final_logit_softcapping", cap),
+        ("logit_scale", scale),
+    ] {
+        m.key(&format!("{arch}.{name}"), 6);
+        m.meta.extend(value.to_le_bytes());
+    }
+    m.key(&format!("{arch}.attention.sliding_window_pattern"), 9);
+    m.meta.extend(7u32.to_le_bytes());
+    let pattern = &[1, 1, 1, 0, 1][usize::from(case == "pattern")..];
+    m.meta.extend((pattern.len() as u64).to_le_bytes());
+    m.meta.extend(pattern);
+    if case == "text" {
+        m.text("tokenizer.ggml.model", "gpt2");
+        m.text("tokenizer.ggml.pre", "inkling2");
+        for (name, words) in [
+            ("tokens", &["a", "b", "ab", "1", "2", "12", "Ġ", "</s>"][..]),
+            ("merges", &["a b"]),
+        ] {
+            m.key(&format!("tokenizer.ggml.{name}"), 9);
+            m.meta.extend(8u32.to_le_bytes());
+            m.meta.extend((words.len() as u64).to_le_bytes());
+            for word in words {
+                string(&mut m.meta, word);
+            }
+        }
+    } else {
+        m.text("tokenizer.ggml.model", "no_vocab");
+    }
+    let mut random = Random(1);
+    let mut tensor = |name: &str, dims: &[u64], base: f32, scale: f32| {
+        let values = random.values(dims.iter().product(), base, scale);
+        m.tensor(name, dims, 0, &values);
+    };
+    tensor("token_embd.weight", &[8, 8], 0., 1.);
+    tensor("output.weight", &[8, 8], 0., 1.);
+    tensor("output_norm.weight", &[8], 1., 0.3);
+    for layer in 0..5 {
+        for (part, dims, base, scale) in [
+            ("attn_norm", &[8][..], 1., 0.3),
+            ("post_attention_norm", &[8], 1., 0.3),
+            ("ffn_norm", &[8], 1., 0.3),
+            ("post_ffw_norm", &[8], 1., 0.3),
+            ("attn_q_norm", &[4], 2., 0.3),
+            ("attn_k_norm", &[4], 1., 0.3),
+            ("attn_q", &[8, 16], 0., 1.),
+            ("attn_k", &[8, 8], 0., 1.),
+            ("attn_v", &[8, 8], 0., 1.),
+            ("attn_gate", &[8, 16], 0., 1.),
+            ("attn_output", &[16, 8], 0., 1.),
+            ("ffn_gate", &[8, 12], 0., 1.),
+            ("ffn_up", &[8, 12], 0., 1.),
+            ("ffn_down", &[12, 8], 0., 1.),
+        ] {
+            tensor(&format!("blk.{layer}.{part}.weight"), dims, base, scale);
+        }
     }
     m.save()
 }

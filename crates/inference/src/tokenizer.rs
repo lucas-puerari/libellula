@@ -1,4 +1,4 @@
-//! Tekken and Qwen2 pre-tokenization with ranked byte-pair merges from a GPT-2 GGUF.
+//! Tekken, Qwen2 and GPT-4o pre-tokenization with ranked byte-pair merges from a GPT-2 GGUF.
 use regex::Regex;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
@@ -23,6 +23,22 @@ static QWEN2: LazyLock<Regex> = LazyLock::new(|| {
         r"\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|(?P<spaces>\s+))"
     ))
     .expect("valid Qwen2 expression")
+});
+
+// GPT-4o keeps up to three digits together and contractions with their word.
+static GPT4O: LazyLock<Regex> = LazyLock::new(|| {
+    const UPPER: &str = r"[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]";
+    const LOWER: &str = r"[\p{Ll}\p{Lm}\p{Lo}\p{M}]";
+    Regex::new(&format!(
+        concat!(
+            r"^(?:[^\r\n\p{{L}}\p{{N}}]?(?:{UPPER}*{LOWER}+|{UPPER}+{LOWER}*)",
+            r"(?i:'s|'t|'re|'ve|'m|'ll|'d)?|",
+            r"\p{{N}}{{1,3}}| ?[^\s\p{{L}}\p{{N}}]+[\r\n/]*|\s*[\r\n]+|(?P<spaces>\s+))"
+        ),
+        UPPER = UPPER,
+        LOWER = LOWER,
+    ))
+    .expect("valid GPT-4o expression")
 });
 
 // GGUF maps bytes outside the printable ranges onto consecutive characters
@@ -50,6 +66,8 @@ pub struct Tokenizer {
     bytes: Vec<Vec<u8>>,
     single: [Option<u32>; 256],
     pairs: HashMap<(u32, u32), (usize, u32)>,
+    /// Tokens by content, when a piece that is a token skips the merges.
+    whole: Option<HashMap<Vec<u8>, u32>>,
 }
 
 impl Tokenizer {
@@ -61,6 +79,15 @@ impl Tokenizer {
     /// Use the Qwen2 pre-tokenizer, also used by Qwen3.
     pub fn new_qwen2(tokens: Vec<String>, merges: Vec<String>) -> Result<Self, String> {
         Self::with_pieces(tokens, merges, &QWEN2)
+    }
+
+    /// Use the GPT-4o pre-tokenizer. A piece that is itself a token is
+    /// encoded as that token, whatever the merges would give.
+    pub fn new_gpt4o(tokens: Vec<String>, merges: Vec<String>) -> Result<Self, String> {
+        let mut tokenizer = Self::with_pieces(tokens, merges, &GPT4O)?;
+        let words = tokenizer.bytes.iter().cloned().zip(0..);
+        tokenizer.whole = Some(words.collect());
+        Ok(tokenizer)
     }
 
     // Vocabulary order determines token IDs. Merge order determines priority.
@@ -106,6 +133,7 @@ impl Tokenizer {
             bytes,
             single,
             pairs,
+            whole: None,
         })
     }
 
@@ -122,7 +150,11 @@ impl Tokenizer {
                     end -= last;
                 }
             }
-            self.merge(&text.as_bytes()[..end], &mut ids)?;
+            let raw = &text.as_bytes()[..end];
+            match self.whole.as_ref().and_then(|words| words.get(raw)) {
+                Some(&id) => ids.push(id),
+                None => self.merge(raw, &mut ids)?,
+            }
             text = &text[end..];
         }
         Ok(ids)

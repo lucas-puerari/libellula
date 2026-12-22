@@ -12,13 +12,27 @@ pub(crate) struct Layer<'a> {
     qkv_bias: Option<[Vec<f32>; 3]>,
     attention_norm: Vec<f32>,
     ffn_norm: Vec<f32>,
+    /// Muse Glimmer: norms of the attention and feed-forward outputs, and
+    /// the projection that gates the attention output.
+    glimmer: Option<Glimmer<'a>>,
     q: Projection<'a>,
     k: Projection<'a>,
     v: Projection<'a>,
     output: Projection<'a>,
     ffn: Ffn<'a>,
     cache: KvCache,
+    window: Option<usize>,
+    rotates: bool,
 }
+
+struct Glimmer<'a> {
+    post_attention: Vec<f32>,
+    post_ffn: Vec<f32>,
+    gate: Projection<'a>,
+}
+
+/// Epsilon of Muse Glimmer's block output norms; not in the metadata.
+const POST_NORM_EPS: f32 = 1e-8;
 
 enum Ffn<'a> {
     Dense(Box<[Projection<'a>; 3]>),
@@ -60,6 +74,15 @@ impl<'a> Layer<'a> {
             },
             attention_norm: weights.norm(source, &name("attn_norm"), c.dim)?,
             ffn_norm: weights.norm(source, &name("ffn_norm"), c.dim)?,
+            glimmer: if c.glimmer {
+                Some(Glimmer {
+                    post_attention: weights.norm(source, &name("post_attention_norm"), c.dim)?,
+                    post_ffn: weights.norm(source, &name("post_ffw_norm"), c.dim)?,
+                    gate: project("attn_gate", c.dim, q)?,
+                })
+            } else {
+                None
+            },
             q: project("attn_q", c.dim, q)?,
             k: project("attn_k", c.dim, kv)?,
             v: project("attn_v", c.dim, kv)?,
@@ -86,6 +109,8 @@ impl<'a> Layer<'a> {
                 ]))
             },
             cache: KvCache::new(kv, capacity),
+            window: c.window(layer),
+            rotates: c.rotates(layer),
         })
     }
 
@@ -103,7 +128,7 @@ impl<'a> Layer<'a> {
             .iter()
             .map(|v| rms_norm(v, &self.ffn_norm, c.eps))
             .collect();
-        let output = match &mut self.ffn {
+        let mut output = match &mut self.ffn {
             Ffn::Dense(projections) => swiglu_ffn(runtime, projections, &norm)?,
             Ffn::Experts {
                 router,
@@ -111,6 +136,9 @@ impl<'a> Layer<'a> {
                 used,
             } => mixture(runtime, router, experts, *used, &norm, c.dim)?,
         };
+        if let Some(glimmer) = &self.glimmer {
+            normalize(&mut output, &glimmer.post_ffn);
+        }
         add_residual(x, output);
         Ok(())
     }
@@ -126,7 +154,12 @@ impl<'a> Layer<'a> {
             .iter()
             .map(|v| rms_norm(v, &self.attention_norm, c.eps))
             .collect();
-        let mut qkv = apply_shared(runtime, &mut [&mut self.q, &mut self.k, &mut self.v], &norm)?;
+        let mut parts = vec![&mut self.q, &mut self.k, &mut self.v];
+        if let Some(glimmer) = &mut self.glimmer {
+            parts.push(&mut glimmer.gate);
+        }
+        let mut qkv = apply_shared(runtime, &mut parts, &norm)?;
+        let gates = self.glimmer.is_some().then(|| qkv.pop().unwrap());
         if let Some(biases) = &self.qkv_bias {
             for (outputs, bias) in qkv.iter_mut().zip(biases) {
                 for output in outputs {
@@ -146,20 +179,32 @@ impl<'a> Layer<'a> {
                 rms_norm_heads(&mut queries[i], q, c.eps);
                 rms_norm_heads(&mut keys[i], k, c.eps);
             }
-            for heads in [&mut queries[i], &mut keys[i]] {
-                rotate(
-                    heads,
-                    c.width,
-                    pos + i,
-                    &c.frequencies,
-                    c.magnitude,
-                    c.rope_layout,
-                );
+            if self.rotates {
+                for heads in [&mut queries[i], &mut keys[i]] {
+                    rotate(
+                        heads,
+                        c.width,
+                        pos + i,
+                        &c.frequencies,
+                        c.magnitude,
+                        c.rope_layout,
+                    );
+                }
             }
             self.cache.append(&keys[i], &values[i]);
         }
-        let attended = attention(runtime.pool.as_mut(), &self.cache, queries, pos, c);
-        add_residual(x, self.output.apply(runtime, &attended)?);
+        let pool = runtime.pool.as_mut();
+        let mut attended = attention(pool, &self.cache, queries, pos, self.window, c);
+        for (heads, gate) in attended.iter_mut().zip(gates.iter().flatten()) {
+            for (v, g) in heads.iter_mut().zip(gate) {
+                *v *= math::sigmoid(*g);
+            }
+        }
+        let mut output = self.output.apply(runtime, &attended)?;
+        if let Some(glimmer) = &self.glimmer {
+            normalize(&mut output, &glimmer.post_attention);
+        }
+        add_residual(x, output);
         Ok(())
     }
 }
@@ -214,6 +259,7 @@ fn attention(
     cache: &KvCache,
     queries: Vec<Vec<f32>>,
     pos: usize,
+    window: Option<usize>,
     c: &Config,
 ) -> Vec<Vec<f32>> {
     let scales: Vec<_> = (0..queries.len())
@@ -224,6 +270,7 @@ fn attention(
         cache,
         queries,
         pos,
+        window,
         c.width,
         scales,
         PARALLEL_ATTENTION,
@@ -243,6 +290,12 @@ fn swiglu_ffn(
         swiglu(g, &up);
     }
     down.apply(runtime, &gate)
+}
+
+fn normalize(rows: &mut [Vec<f32>], weight: &[f32]) {
+    for row in rows {
+        *row = rms_norm(row, weight, POST_NORM_EPS);
+    }
 }
 
 fn add_residual(x: &mut [Vec<f32>], deltas: Vec<Vec<f32>>) {

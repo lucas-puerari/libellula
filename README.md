@@ -45,7 +45,7 @@ A model is a GGUF file, a safetensors directory as published on Hugging Face or 
 
 | Format | Dense | Mixture of experts | Weights |
 |---|---|---|---|
-| GGUF | `llama`, `mistral3`, `qwen2`, `qwen3` | `qwen3moe` | F32, F16, BF16, Q4_0, Q5_0, Q8_0, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K |
+| GGUF | `llama`, `mistral3`, `muse-glimmer`, `qwen2`, `qwen3` | `qwen3moe` | F32, F16, BF16, Q4_0, Q5_0, Q8_0, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K |
 | Safetensors | `qwen2`, `qwen3` | `qwen3_moe` | F32, F16, BF16 |
 | MLX safetensors | `qwen2`, `qwen3` | `qwen3_moe` | 4- or 8-bit affine |
 | ONNX | `qwen2`, `qwen3` | `qwen3_moe` (`QMoE`) | 4- or 8-bit `MatMulNBits` and `QMoE`, with or without zero points; F32, F16 or BF16 embedding |

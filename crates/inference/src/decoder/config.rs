@@ -22,6 +22,15 @@ pub(crate) struct Config {
     pub rope_layout: RopeLayout,
     pub frequencies: Vec<f32>,
     pub magnitude: f32,
+    /// Muse Glimmer normalizes the embedding and the output of each block,
+    /// and gates the attention output with a projection of its input.
+    pub glimmer: bool,
+    /// Sliding-window attention: the window and the layers that use it.
+    /// Only those layers rotate queries and keys.
+    window: Option<(usize, Vec<bool>)>,
+    pub logit_scale: f32,
+    /// Bound of the logits, applied as `cap * tanh(logit / cap)`.
+    pub logit_cap: Option<f32>,
     original_context: usize,
     temperature: f32,
 }
@@ -29,7 +38,10 @@ pub(crate) struct Config {
 impl Config {
     pub fn parse(index: &Index, meta: &ModelMetadata) -> Result<Self> {
         let arch = index.architecture.as_deref().unwrap_or_default();
-        if !matches!(arch, "mistral3" | "llama" | "qwen2" | "qwen3" | "qwen3moe") {
+        if !matches!(
+            arch,
+            "mistral3" | "llama" | "muse-glimmer" | "qwen2" | "qwen3" | "qwen3moe"
+        ) {
             return Err(format!("unsupported decoder architecture {arch:?}").into());
         }
         let key = |k: &str| format!("{arch}.{k}");
@@ -52,7 +64,22 @@ impl Config {
         let context = int("context_length").unwrap_or(0);
         let width = int("attention.key_length").unwrap_or(dim / heads.max(1));
         let eps = float("attention.layer_norm_rms_epsilon", 0.0);
-        let base = float("rope.freq_base", 10000.0);
+        let glimmer = arch == "muse-glimmer";
+        let mut base = float("rope.freq_base", 10000.0);
+        let sliding = int("attention.sliding_window").unwrap_or(0);
+        let mut window = None;
+        if glimmer {
+            // Only the sliding layers rotate, so theirs is the only base.
+            base = float("rope.freq_base_swa", base);
+            let pattern = meta
+                .arrays
+                .get(&key("attention.sliding_window_pattern"))
+                .filter(|p| p.len() == layers && sliding > 0)
+                .ok_or("missing or invalid sliding window settings")?;
+            window = Some((sliding, pattern.iter().map(|&v| v != 0).collect()));
+        }
+        let logit_scale = float("logit_scale", 1.0);
+        let logit_cap = Some(float("final_logit_softcapping", 0.0)).filter(|&cap| cap != 0.0);
         let temperature = float("attention.temperature_scale", 0.0);
         let original_context = int("rope.scaling.original_context_length").unwrap_or(context);
         if [
@@ -72,7 +99,9 @@ impl Config {
             || !heads.is_multiple_of(kv_heads)
             || int("attention.value_length").unwrap_or(width) != width
             || int("rope.dimension_count").unwrap_or(width) != width
-            || int("attention.sliding_window").unwrap_or(0) != 0
+            || (sliding != 0 && !glimmer)
+            || !logit_scale.is_finite()
+            || logit_cap.is_some_and(|cap| !cap.is_finite() || cap < 0.0)
             || !eps.is_finite()
             || eps <= 0.0
             || !base.is_finite()
@@ -132,7 +161,7 @@ impl Config {
             width,
             context,
             eps,
-            qk_norm: matches!(arch, "qwen3" | "qwen3moe"),
+            qk_norm: glimmer || matches!(arch, "qwen3" | "qwen3moe"),
             qkv_bias: arch == "qwen2",
             experts: if arch == "qwen3moe" { experts } else { 0 },
             experts_used,
@@ -143,6 +172,10 @@ impl Config {
             },
             frequencies,
             magnitude,
+            glimmer,
+            window,
+            logit_scale,
+            logit_cap,
             original_context,
             temperature,
         })
@@ -151,10 +184,22 @@ impl Config {
     /// F32 vectors loaded once: norms, and Qwen2's projection biases.
     pub fn norm_values(&self) -> u128 {
         let pairs = 2 * self.layers as u128;
+        let blocks = pairs * (1 + u128::from(self.glimmer));
         let biases = (self.heads + 2 * self.kv_heads) as u128 * self.width as u128;
-        (pairs + 1) * self.dim as u128
+        (blocks + 1) * self.dim as u128
             + pairs * self.width as u128 * u128::from(self.qk_norm)
             + self.layers as u128 * biases * u128::from(self.qkv_bias)
+    }
+
+    /// Positions a layer attends to, itself included; `None` is all of them.
+    pub fn window(&self, layer: usize) -> Option<usize> {
+        let (size, layers) = self.window.as_ref()?;
+        layers[layer].then_some(*size)
+    }
+
+    /// Whether a layer rotates its queries and keys.
+    pub fn rotates(&self, layer: usize) -> bool {
+        self.window.is_none() || self.window(layer).is_some()
     }
 
     pub fn attention_scale(&self, position: usize) -> f32 {

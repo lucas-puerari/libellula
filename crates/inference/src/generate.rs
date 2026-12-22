@@ -25,17 +25,17 @@ fn encode(
             let pre = meta.strings.get("tokenizer.ggml.pre").map(String::as_str);
             if meta.tokens.len() != vocab
                 || meta.strings.get("tokenizer.ggml.model").map(String::as_str) != Some("gpt2")
-                || !matches!(pre, Some("tekken" | "qwen2"))
+                || !matches!(pre, Some("tekken" | "qwen2" | "inkling2"))
             {
                 return Err(Request(
-                    "text requires a matching Tekken or Qwen2 vocabulary, use --ids for raw tokens"
+                    "text requires a matching Tekken, Qwen2 or GPT-4o vocabulary, use --ids for raw tokens"
                         .into(),
                 ));
             }
-            let tokenizer = if pre == Some("qwen2") {
-                Tokenizer::new_qwen2(meta.tokens, meta.merges)?
-            } else {
-                Tokenizer::new(meta.tokens, meta.merges)?
+            let tokenizer = match pre {
+                Some("qwen2") => Tokenizer::new_qwen2(meta.tokens, meta.merges)?,
+                Some("inkling2") => Tokenizer::new_gpt4o(meta.tokens, meta.merges)?,
+                _ => Tokenizer::new(meta.tokens, meta.merges)?,
             };
             let mut ids = tokenizer.encode(text)?;
             if meta.integers.get("tokenizer.ggml.add_bos_token") == Some(&1) {
@@ -62,6 +62,7 @@ fn preload_order(c: &Config, tensors: &HashMap<&str, &Tensor>, head: &str) -> Ve
             "attn_q",
             "attn_k",
             "attn_v",
+            "attn_gate",
             "attn_output",
             "ffn_gate_inp",
             "ffn_gate",
@@ -108,6 +109,8 @@ fn budget(
         + c.frequencies.len() as u128;
     // Workers share one owned activation and return at most one extra
     // output vector in total. Q8_K activations are smaller than F32.
+    // Muse Glimmer's attention gate is as wide as the queries.
+    let gate = q * u128::from(c.glimmer);
     let max_width = d.max(q).max(kv).max(c.hidden as u128);
     let pool = if pooled {
         max_width + max_width.max(vocab as u128)
@@ -116,8 +119,8 @@ fn budget(
     };
     // Only the last prompt position needs vocabulary logits. For each
     // extra position allow all layer vectors, worker input and results.
-    let extra =
-        (batch as u128 - 1) * (4 * d + 2 * q + 2 * kv + 2 * c.hidden as u128 + 2 * max_width);
+    let extra = (batch as u128 - 1)
+        * (4 * d + 2 * q + gate + 2 * kv + 2 * c.hidden as u128 + 2 * max_width);
     // Expert layers also hold the routed output, each expert's copied
     // inputs, its gate, up and down results and router logits per position.
     let experts = if c.experts > 0 {
@@ -125,7 +128,7 @@ fn budget(
     } else {
         0
     };
-    let reserved = 4 * (cache + norms + scratch + pool + extra + experts);
+    let reserved = 4 * (cache + norms + scratch + gate + pool + extra + experts);
     if reserved >= bytes as u128 {
         return Err(Request(format!(
             "invalid tensor budget, need {reserved} bytes plus a weight row"
@@ -167,6 +170,7 @@ pub(crate) fn generate_inner(
         || index.tensors.len()
             != c.layers
                 * (9 + usize::from(c.experts > 0)
+                    + 3 * usize::from(c.glimmer)
                     + 2 * usize::from(c.qk_norm)
                     + 3 * usize::from(c.qkv_bias))
                 + 2
@@ -258,7 +262,12 @@ pub(crate) fn generate_inner(
         };
         let mut x = Vec::with_capacity(tokens.len());
         for &token in tokens {
-            x.push(emb.embedding(&mut runtime, token)?);
+            let row = emb.embedding(&mut runtime, token)?;
+            x.push(if c.glimmer {
+                rms_norm(&row, &vec![1.0; c.dim], c.eps)
+            } else {
+                row
+            });
         }
         for layer in &mut layers {
             layer.forward(&mut runtime, &c, &mut x, pos)?;
@@ -268,7 +277,13 @@ pub(crate) fn generate_inner(
             continue;
         }
         let final_input = rms_norm(x.last().unwrap(), &final_norm, c.eps);
-        let scores = output.apply(&mut runtime, &[final_input])?.pop().unwrap();
+        let mut scores = output.apply(&mut runtime, &[final_input])?.pop().unwrap();
+        for score in &mut scores {
+            *score *= c.logit_scale;
+            if let Some(cap) = c.logit_cap {
+                *score = cap * (*score / cap).tanh();
+            }
+        }
         let mut best = 0;
         for (i, &score) in scores.iter().enumerate() {
             if !score.is_finite() {

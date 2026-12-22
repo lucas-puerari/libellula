@@ -128,44 +128,50 @@ fn chunked_attention_matches_dense_f64_across_many_key_chunks_and_threads() {
             .collect();
         let scale = (dim as f32).sqrt().recip();
         let scales = vec![scale; queries.len()];
-        let attend = |pool: Option<&mut CpuPool>, from| {
-            attend_batch(
-                pool,
-                &cache,
-                queries.clone(),
-                first,
-                dim,
-                scales.clone(),
-                from,
-            )
-        };
-        let sequential = attend(None, 0);
-        for threads in [1, 3, 8] {
-            let mut pool = CpuPool::new(threads, false).unwrap();
-            assert_eq!(attend(Some(&mut pool), 0), sequential);
-            assert_eq!(attend(Some(&mut pool), usize::MAX), sequential);
-        }
-        for (i, (q, got)) in queries.iter().zip(&sequential).enumerate() {
-            let visible = first + i + 1;
-            let mut reference = Vec::new();
-            for h in 0..heads {
-                let kv = h / (heads / kv_heads);
-                let (mut weighted, mut total) = (vec![0.0; dim], 0.0);
-                for t in 0..visible {
-                    let col = t * width + kv * dim;
-                    let score: f64 = (0..dim)
-                        .map(|j| f64::from(q[h * dim + j]) * f64::from(value(col + j, 7)))
-                        .sum();
-                    let w = (score * f64::from(scale)).exp();
-                    total += w;
-                    for (j, slot) in weighted.iter_mut().enumerate() {
-                        *slot += w * f64::from(value(col + j, 17));
-                    }
-                }
-                reference.extend(weighted.iter().map(|v| (v / total) as f32));
+        // The window of 100 splits into key chunks that start mid-cache, and
+        // some positions precede its end.
+        for window in [None, Some(100), Some(5)] {
+            let attend = |pool: Option<&mut CpuPool>, from| {
+                attend_batch(
+                    pool,
+                    &cache,
+                    queries.clone(),
+                    first,
+                    window,
+                    dim,
+                    scales.clone(),
+                    from,
+                )
+            };
+            let sequential = attend(None, 0);
+            for threads in [1, 3, 8] {
+                let mut pool = CpuPool::new(threads, false).unwrap();
+                assert_eq!(attend(Some(&mut pool), 0), sequential);
+                assert_eq!(attend(Some(&mut pool), usize::MAX), sequential);
             }
-            close(got, &reference);
-            assert_eq!(cache.attend_prefix(q, visible, dim, scale), *got);
+            for (i, (q, got)) in queries.iter().zip(&sequential).enumerate() {
+                let visible = first + i + 1;
+                let start = visible.saturating_sub(window.unwrap_or(visible));
+                let mut reference = Vec::new();
+                for h in 0..heads {
+                    let kv = h / (heads / kv_heads);
+                    let (mut weighted, mut total) = (vec![0.0; dim], 0.0);
+                    for t in start..visible {
+                        let col = t * width + kv * dim;
+                        let score: f64 = (0..dim)
+                            .map(|j| f64::from(q[h * dim + j]) * f64::from(value(col + j, 7)))
+                            .sum();
+                        let w = (score * f64::from(scale)).exp();
+                        total += w;
+                        for (j, slot) in weighted.iter_mut().enumerate() {
+                            *slot += w * f64::from(value(col + j, 17));
+                        }
+                    }
+                    reference.extend(weighted.iter().map(|v| (v / total) as f32));
+                }
+                close(got, &reference);
+                assert_eq!(cache.attend_prefix(q, visible, window, dim, scale), *got);
+            }
         }
     }
 }
