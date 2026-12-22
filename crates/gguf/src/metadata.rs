@@ -111,15 +111,8 @@ impl ModelMetadata {
         match key.as_str() {
             "tokenizer.ggml.tokens" => return table(input, kind, &mut self.tokens, remaining),
             "tokenizer.ggml.merges" => return table(input, kind, &mut self.merges, remaining),
-            "tokenizer.ggml.add_bos_token" => {
-                if kind != BOOL {
-                    return Err(invalid("expected a GGUF boolean"));
-                }
-                let value = input.read_u8()?;
-                if value > 1 {
-                    return Err(invalid("invalid GGUF boolean"));
-                }
-                self.integers.insert(key, u32::from(value));
+            "tokenizer.ggml.add_bos_token" if kind != BOOL => {
+                return Err(invalid("expected a GGUF boolean"));
             }
             "tokenizer.ggml.bos_token_id" | "tokenizer.ggml.eos_token_id" if kind != UINT32 => {
                 return Err(invalid("expected a GGUF token ID"));
@@ -133,6 +126,13 @@ impl ModelMetadata {
                 let value = string(input, (*remaining).min(65535))?;
                 *remaining -= value.len() as u64;
                 self.strings.insert(key, value);
+            }
+            _ if kind == BOOL => {
+                let value = input.read_u8()?;
+                if value > 1 {
+                    return Err(invalid("invalid GGUF boolean"));
+                }
+                self.integers.insert(key, u32::from(value));
             }
             _ if matches!(kind, UINT32 | INT32) => {
                 self.integers.insert(key, input.read_u32::<Le>()?);

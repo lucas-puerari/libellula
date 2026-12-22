@@ -131,3 +131,11 @@ fn gemma_merges_characters_across_words_and_falls_back_to_bytes() {
     assert!(t.encode("c").is_err());
     assert!(Tokenizer::new_gemma(Vec::new(), Vec::new()).is_err());
 }
+
+#[test]
+fn glm4_keeps_three_digits_and_mixed_case_words_together() {
+    let tokens = ["a", "B", "1", "aB", "111", "'", "s", "'s"];
+    let t = Tokenizer::new_glm4(tokens.map(String::from).to_vec(), Vec::new()).unwrap();
+    assert_eq!(t.encode("aB1111").unwrap(), [3, 4, 2]);
+    assert_eq!(t.encode("a's").unwrap(), [0, 7]);
+}

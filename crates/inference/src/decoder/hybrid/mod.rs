@@ -122,7 +122,7 @@ impl<'a> Layer<'a> {
                 Attention::Full(Box::new(Full::load(weights, source, c, layer, capacity)?))
             },
             ffn_mixer: mixer("hc_ffn")?,
-            ffn: Ffn::load(weights, c, layer)?,
+            ffn: Ffn::load(weights, source, c, layer)?,
             shared_gate: weights.norm(source, &name("ffn_gate_inp_shexp"), c.dim)?,
             shared: [
                 weights.projection(&name("ffn_gate_shexp"), c.dim, hidden)?,

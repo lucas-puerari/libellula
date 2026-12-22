@@ -1,5 +1,5 @@
 //! Ranked pair merges from a GGUF vocabulary: over bytes, after Tekken,
-//! Qwen2, Qwen4 or GPT-4o pre-tokenization, or over characters for Gemma 4.
+//! Qwen2, Qwen4, GLM-4 or GPT-4o pre-tokenization, or over characters for Gemma 4.
 use regex::Regex;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
@@ -24,6 +24,15 @@ static QWEN2: LazyLock<Regex> = LazyLock::new(|| {
         r"\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|(?P<spaces>\s+))"
     ))
     .expect("valid Qwen2 expression")
+});
+
+// GLM-4 differs from Qwen2 in keeping up to three digits together.
+static GLM4: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^(?:(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|",
+        r"\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|(?P<spaces>\s+))"
+    ))
+    .expect("valid GLM-4 expression")
 });
 
 // Qwen4 also keeps combining marks with their word.
@@ -111,6 +120,11 @@ impl Tokenizer {
     /// encoded as that token, whatever the merges would give.
     pub fn new_gpt4o(tokens: Vec<String>, merges: Vec<String>) -> Result<Self, String> {
         Self::with_pieces(tokens, merges, &GPT4O).map(Self::prefer_whole)
+    }
+
+    /// Use the GLM-4 pre-tokenizer, with whole tokens as for GPT-4o.
+    pub fn new_glm4(tokens: Vec<String>, merges: Vec<String>) -> Result<Self, String> {
+        Self::with_pieces(tokens, merges, &GLM4).map(Self::prefer_whole)
     }
 
     /// Use the Qwen4 pre-tokenizer, with whole tokens as for GPT-4o.

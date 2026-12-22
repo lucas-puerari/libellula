@@ -41,20 +41,34 @@ pub(crate) enum Ffn<'a> {
         router: Box<Projection<'a>>,
         experts: Vec<[Projection<'a>; 3]>,
         used: usize,
+        glm: Option<GlmExperts<'a>>,
     },
 }
 
+/// GLM-4.5: what biases the choice of experts, and the gate, up and down
+/// projections of an expert that every token uses.
+pub(crate) struct GlmExperts<'a> {
+    bias: Vec<f32>,
+    shared: Box<[Projection<'a>; 3]>,
+}
+
 impl<'a> Ffn<'a> {
-    pub(crate) fn load(weights: &Weights<'a>, c: &Config, layer: usize) -> Result<Self> {
+    pub(crate) fn load(
+        weights: &Weights<'a>,
+        source: &Source,
+        c: &Config,
+        layer: usize,
+    ) -> Result<Self> {
         let name = |part: &str| format!("blk.{layer}.{part}.weight");
         let project = |part, cols, rows| weights.projection(&name(part), cols, rows);
-        if c.experts == 0 {
+        if let Some(hidden) = c.dense_hidden(layer) {
             return Ok(Self::Dense(Box::new([
-                project("ffn_gate", c.dim, c.hidden)?,
-                project("ffn_up", c.dim, c.hidden)?,
-                project("ffn_down", c.hidden, c.dim)?,
+                project("ffn_gate", c.dim, hidden)?,
+                project("ffn_up", c.dim, hidden)?,
+                project("ffn_down", hidden, c.dim)?,
             ])));
         }
+        let bias = format!("blk.{layer}.exp_probs_b.bias");
         let experts = |part| weights.experts(&name(part), c.dim, c.hidden, c.experts);
         let down = weights.experts(&name("ffn_down_exps"), c.hidden, c.dim, c.experts)?;
         let gates = experts("ffn_gate_exps")?.into_iter();
@@ -67,6 +81,17 @@ impl<'a> Ffn<'a> {
                 .map(|((g, u), d)| [g, u, d])
                 .collect(),
             used: c.experts_used,
+            glm: match &c.glm {
+                Some(glm) => Some(GlmExperts {
+                    bias: weights.norm(source, &bias, c.experts)?,
+                    shared: Box::new([
+                        project("ffn_gate_shexp", c.dim, glm.shared_hidden)?,
+                        project("ffn_up_shexp", c.dim, glm.shared_hidden)?,
+                        project("ffn_down_shexp", glm.shared_hidden, c.dim)?,
+                    ]),
+                }),
+                None => None,
+            },
         })
     }
 
@@ -77,9 +102,19 @@ impl<'a> Ffn<'a> {
                 router,
                 experts,
                 used,
+                glm,
             } => {
                 let logits = router.apply(runtime, x)?;
-                mixture(runtime, &logits, experts, *used, x, swiglu, None)
+                let routes = logits.iter().map(|scores| match glm {
+                    Some(glm) => math::route_sigmoid(scores, &glm.bias, *used),
+                    None => math::route(scores, *used),
+                });
+                let routes: Vec<_> = routes.collect();
+                let mut output = mixture(runtime, &routes, experts, x, swiglu)?;
+                if let Some(glm) = glm {
+                    add_residual(&mut output, gated_ffn(runtime, &mut glm.shared, x, swiglu)?);
+                }
+                Ok(output)
             }
         }
     }
@@ -97,6 +132,12 @@ impl<'a> Layer<'a> {
         let project = |part, cols, rows| weights.projection(&name(part), cols, rows);
         let q = c.heads * c.width;
         let kv = c.kv_heads * c.width;
+        // GLM-4.5 names the norm before the feed-forward block after the
+        // attention it follows.
+        let ffn_norm = match c.glm {
+            Some(_) => "post_attention_norm",
+            None => "ffn_norm",
+        };
         Ok(Self {
             qk_norm: if c.qk_norm {
                 Some((
@@ -114,7 +155,7 @@ impl<'a> Layer<'a> {
                 None
             },
             attention_norm: weights.norm(source, &name("attn_norm"), c.dim)?,
-            ffn_norm: weights.norm(source, &name("ffn_norm"), c.dim)?,
+            ffn_norm: weights.norm(source, &name(ffn_norm), c.dim)?,
             glimmer: if c.glimmer {
                 Some(Glimmer {
                     post_attention: weights.norm(source, &name("post_attention_norm"), c.dim)?,
@@ -128,7 +169,7 @@ impl<'a> Layer<'a> {
             k: project("attn_k", c.dim, kv)?,
             v: project("attn_v", c.dim, kv)?,
             output: project("attn_output", q, c.dim)?,
-            ffn: Ffn::load(weights, c, layer)?,
+            ffn: Ffn::load(weights, source, c, layer)?,
             cache: KvCache::new(kv, capacity),
             window: c.window(layer),
             rotates: c.rotates(layer),
@@ -223,35 +264,31 @@ impl<'a> Layer<'a> {
     }
 }
 
-/// Route each position to its weighted top experts, each output times the
-/// expert's scale if there are any. Positions are grouped
-/// by expert so each selected expert runs once per chunk, in index order,
-/// after all of them are loaded concurrently.
+/// The weighted sum of the experts each position is routed to. Positions
+/// are grouped by expert so each selected expert runs once per chunk, in
+/// index order, after all of them are loaded concurrently.
 pub(crate) fn mixture(
     runtime: &mut Runtime,
-    logits: &[Vec<f32>],
+    routes: &[Vec<(usize, f32)>],
     experts: &mut [[Projection<'_>; 3]],
-    used: usize,
     norm: &[Vec<f32>],
     activation: Activation,
-    scales: Option<&[f32]>,
 ) -> Result<Vec<Vec<f32>>> {
-    let mut routes = vec![Vec::new(); experts.len()];
-    for (position, scores) in logits.iter().enumerate() {
-        for (expert, weight) in math::route(scores, used) {
-            let scale = scales.map_or(1.0, |s| s[expert]);
-            routes[expert].push((position, weight * scale));
+    let mut positions = vec![Vec::new(); experts.len()];
+    for (position, route) in routes.iter().enumerate() {
+        for &(expert, weight) in route {
+            positions[expert].push((position, weight));
         }
     }
     let spans: Vec<_> = experts
         .iter()
-        .zip(&routes)
+        .zip(&positions)
         .filter(|(_, route)| !route.is_empty())
         .flat_map(|(projections, _)| projections.iter().map(Projection::span))
         .collect();
     weights::admit(runtime, &spans)?;
     let mut output = vec![vec![0.0; norm[0].len()]; norm.len()];
-    for (projections, route) in experts.iter_mut().zip(&routes) {
+    for (projections, route) in experts.iter_mut().zip(&positions) {
         if route.is_empty() {
             continue;
         }

@@ -325,15 +325,17 @@ impl<'a> Layer<'a> {
         let routed = normalize(x, &experts.router_scale, c.eps);
         let logits = experts.router.apply(runtime, &routed)?;
         let norm = normalize(x, &experts.pre_norm, c.eps);
-        let mixed = mixture(
-            runtime,
-            &logits,
-            &mut experts.projections,
-            c.experts_used,
-            &norm,
-            gelu_glu,
-            Some(&experts.scales),
-        );
+        let routes: Vec<_> = logits
+            .iter()
+            .map(|scores| {
+                let mut route = math::route(scores, c.experts_used);
+                for (expert, weight) in &mut route {
+                    *weight *= experts.scales[*expert];
+                }
+                route
+            })
+            .collect();
+        let mixed = mixture(runtime, &routes, &mut experts.projections, &norm, gelu_glu);
         add_residual(&mut output, normalize(&mixed?, &experts.post_norm, c.eps));
         Ok(output)
     }

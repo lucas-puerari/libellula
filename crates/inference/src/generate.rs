@@ -28,11 +28,12 @@ fn encode(
                 (Some("gpt2"), Some("tekken")) => Some(Tokenizer::new as _),
                 (Some("gpt2"), Some("qwen2")) => Some(Tokenizer::new_qwen2 as _),
                 (Some("gpt2"), Some("qwen4")) => Some(Tokenizer::new_qwen4 as _),
+                (Some("gpt2"), Some("glm4")) => Some(Tokenizer::new_glm4 as _),
                 (Some("gpt2"), Some("inkling2")) => Some(Tokenizer::new_gpt4o as _),
                 _ => None,
             };
             let build = build.ok_or(Request(
-                "text requires a matching Tekken, Qwen, GPT-4o or Gemma vocabulary, use --ids for raw tokens"
+                "text requires a matching Tekken, Qwen, GLM-4, GPT-4o or Gemma vocabulary, use --ids for raw tokens"
                     .into(),
             ))?;
             let tokenizer: Tokenizer = build(meta.tokens, meta.merges)?;
@@ -117,6 +118,7 @@ fn budget(
     batch: usize,
 ) -> Result<(usize, usize)> {
     let d = c.dim as u128;
+    let hidden = c.widest_hidden() as u128;
     let kv = c.kv_heads as u128 * c.width as u128;
     let q = c.heads as u128 * c.width as u128;
     let cache = 2 * c.kv_width() as u128 * capacity as u128;
@@ -124,7 +126,7 @@ fn budget(
     let scratch = 4 * d
         + 2 * q
         + 2 * kv
-        + 3 * c.hidden as u128
+        + 3 * hidden
         + 2 * c.experts as u128
         + vocab as u128
         + capacity as u128
@@ -136,7 +138,7 @@ fn budget(
     let (state, activations, widest) = c.hybrid.as_ref().map_or((0, 0, 0), |h| {
         (h.state(c.dim), h.activations(c.dim), h.widest(c.dim))
     });
-    let max_width = d.max(q).max(kv).max(c.hidden as u128).max(widest);
+    let max_width = d.max(q).max(kv).max(hidden).max(widest);
     let pool = if pooled {
         max_width + max_width.max(vocab as u128)
     } else {
@@ -144,12 +146,11 @@ fn budget(
     };
     // Only the last prompt position needs vocabulary logits. For each
     // extra position allow all layer vectors, worker input and results.
-    let extra = (batch as u128 - 1)
-        * (4 * d + 2 * q + gate + 2 * kv + 2 * c.hidden as u128 + 2 * max_width);
+    let extra = (batch as u128 - 1) * (4 * d + 2 * q + gate + 2 * kv + 2 * hidden + 2 * max_width);
     // Expert layers also hold the routed output, each expert's copied
     // inputs, its gate, up and down results and router logits per position.
     let experts = if c.experts > 0 {
-        batch as u128 * (3 * d + 2 * c.hidden as u128 + c.experts as u128)
+        batch as u128 * (3 * d + 2 * hidden + c.experts as u128)
     } else {
         0
     };

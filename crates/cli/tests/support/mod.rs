@@ -68,6 +68,9 @@ pub fn model(case: &str) -> NamedTempFile {
     if let Some(variant) = case.strip_prefix("gemma4:") {
         return gemma(variant);
     }
+    if let Some(variant) = case.strip_prefix("glm4moe:") {
+        return glm(variant);
+    }
     if let Some(variant) = case.strip_prefix("qwen4exp:") {
         return hybrid(variant);
     }
@@ -440,6 +443,126 @@ fn gemma(case: &str) -> NamedTempFile {
     }
     // The first half of the full-attention heads' pairs rotates.
     m.tensor("rope_freqs.weight", &[4], 0, &[1., 1., 1e30, 1e30]);
+    m.save()
+}
+
+// A GLM-4.5 decoder with random weights: a dense layer, two with experts
+// and a prediction block that is not used. Router biases outweigh the
+// differences between probabilities.
+fn glm(case: &str) -> NamedTempFile {
+    let arch = "glm4moe";
+    let mut m = Fixture::default();
+    m.text("general.architecture", arch);
+    for (name, value) in [
+        ("block_count", 4u32),
+        ("context_length", 128),
+        ("embedding_length", 8),
+        ("feed_forward_length", if case == "hidden" { 0 } else { 12 }),
+        ("vocab_size", 8),
+        ("attention.head_count", 4),
+        ("attention.head_count_kv", 2),
+        ("attention.key_length", 8),
+        ("attention.value_length", 8),
+        // Half of each head rotates.
+        ("rope.dimension_count", 4),
+        ("expert_count", 4),
+        ("expert_used_count", 2),
+        ("expert_group_count", if case == "groups" { 2 } else { 1 }),
+        ("expert_feed_forward_length", 6),
+        ("expert_shared_count", u32::from(case != "shared")),
+        ("expert_gating_func", if case == "gating" { 1 } else { 2 }),
+        (
+            "leading_dense_block_count",
+            if case == "lead" { 9 } else { 1 },
+        ),
+        ("nextn_predict_layers", 1),
+    ] {
+        m.key(&format!("{arch}.{name}"), 4);
+        m.meta.extend(value.to_le_bytes());
+    }
+    for (name, value) in [
+        ("rope.freq_base", 1e6f32),
+        ("attention.layer_norm_rms_epsilon", 1e-5),
+        (
+            "expert_weights_scale",
+            if case == "scale" { 2. } else { 1. },
+        ),
+    ] {
+        m.key(&format!("{arch}.{name}"), 6);
+        m.meta.extend(value.to_le_bytes());
+    }
+    m.key(&format!("{arch}.expert_weights_norm"), 7);
+    m.meta.push(u8::from(case != "sum"));
+    if case == "sections" {
+        m.key(&format!("{arch}.rope.dimension_sections"), 9);
+        m.meta.extend(5u32.to_le_bytes());
+        m.meta.extend(4u64.to_le_bytes());
+        for n in [1u32, 1, 0, 0] {
+            m.meta.extend(n.to_le_bytes());
+        }
+    }
+    if case == "text" {
+        m.text("tokenizer.ggml.model", "gpt2");
+        m.text("tokenizer.ggml.pre", "glm4");
+        for (name, words) in [
+            ("tokens", &["a", "b", "ab", "Ġ", "1", "2", "12", "121"][..]),
+            ("merges", &["a b", "1 2"]),
+        ] {
+            m.key(&format!("tokenizer.ggml.{name}"), 9);
+            m.meta.extend(8u32.to_le_bytes());
+            m.meta.extend((words.len() as u64).to_le_bytes());
+            for word in words {
+                string(&mut m.meta, word);
+            }
+        }
+    } else {
+        m.text("tokenizer.ggml.model", "no_vocab");
+    }
+    let mut random = Random(9);
+    let mut tensor = |name: &str, dims: &[u64], base: f32, scale: f32| {
+        let values = random.values(dims.iter().product(), base, scale);
+        m.tensor(name, dims, 0, &values);
+    };
+    tensor("token_embd.weight", &[8, 8], 0., 0.5);
+    tensor("output_norm.weight", &[8], 1., 0.3);
+    tensor("output.weight", &[8, 8], 0., 1.);
+    for layer in 0..4 {
+        let mut part = |part: &str, dims: &[u64], base: f32, scale: f32| {
+            tensor(&format!("blk.{layer}.{part}"), dims, base, scale);
+        };
+        for name in ["attn_norm.weight", "post_attention_norm.weight"] {
+            part(name, &[8], 1., 0.3);
+        }
+        if case == "norms" {
+            part("attn_q_norm.weight", &[8], 1., 0.3);
+            part("attn_k_norm.weight", &[8], 1., 0.3);
+        }
+        for (name, width) in [("q", 32), ("k", 16), ("v", 16)] {
+            part(&format!("attn_{name}.weight"), &[8, width], 0., 1.);
+            part(&format!("attn_{name}.bias"), &[width], 0., 0.5);
+        }
+        part("attn_output.weight", &[32, 8], 0., 1.);
+        if layer == 0 {
+            part("ffn_gate.weight", &[8, 12], 0., 1.);
+            part("ffn_up.weight", &[8, 12], 0., 1.);
+            part("ffn_down.weight", &[12, 8], 0., 1.);
+            continue;
+        }
+        part("ffn_gate_inp.weight", &[8, 4], 0., 1.);
+        part("exp_probs_b.bias", &[4], 0., 1.);
+        for name in ["gate", "up"] {
+            part(&format!("ffn_{name}_exps.weight"), &[8, 6, 4], 0., 1.);
+            part(&format!("ffn_{name}_shexp.weight"), &[8, 6], 0., 1.);
+        }
+        part("ffn_down_exps.weight", &[6, 8, 4], 0., 1.);
+        part("ffn_down_shexp.weight", &[6, 8], 0., 1.);
+        if layer == 3 {
+            part("nextn.eh_proj.weight", &[16, 8], 0., 1.);
+            for name in ["enorm", "hnorm", "shared_head_norm"] {
+                part(&format!("nextn.{name}.weight"), &[8], 1., 0.3);
+            }
+        }
+    }
     m.save()
 }
 

@@ -203,3 +203,16 @@ fn gelu_gate_matches_the_tanh_approximation() {
     });
     close(&gate, &expected);
 }
+
+#[test]
+fn sigmoid_routing_uses_the_bias_to_choose_but_not_to_weigh() {
+    use libellula_inference::math::route_sigmoid;
+    // Probabilities 0.75, 0.5, 0.25; the bias puts the last one first.
+    let logits = [3.0_f32.ln(), 0., -(3.0_f32.ln())];
+    let chosen = route_sigmoid(&logits, &[0., 0., 1.], 2);
+    assert_eq!([chosen[0].0, chosen[1].0], [2, 0]);
+    close(&[chosen[0].1, chosen[1].1], &[0.25, 0.75]);
+    // Ties go to the lower index, and tiny probabilities do not divide by zero.
+    assert_eq!(route_sigmoid(&[0., 0.], &[0., 0.], 1), [(0, 1.0)]);
+    assert_eq!(route_sigmoid(&[-200.], &[0.], 1), [(0, 0.0)]);
+}

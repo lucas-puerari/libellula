@@ -3,6 +3,41 @@ use crate::{
 };
 use libellula_gguf::{Index, ModelMetadata};
 
+/// GLM-4.5: the first layers are dense, and the others add an expert every
+/// token uses to the routed ones, which a sigmoid per expert weighs.
+pub(crate) struct Glm {
+    dense_layers: usize,
+    dense_hidden: usize,
+    pub shared_hidden: usize,
+}
+
+impl Glm {
+    fn parse(meta: &ModelMetadata, layers: usize, expert_hidden: usize) -> Result<Self> {
+        let int = |k: &str| meta.integers.get(&format!("glm4moe.{k}")).copied();
+        let count = |k: &str| int(k).unwrap_or(0) as usize;
+        let scale = meta.floats.get("glm4moe.expert_weights_scale");
+        let sections = meta.arrays.get("glm4moe.rope.dimension_sections");
+        let glm = Self {
+            dense_layers: count("leading_dense_block_count"),
+            dense_hidden: count("feed_forward_length"),
+            shared_hidden: count("expert_shared_count").saturating_mul(expert_hidden),
+        };
+        // 2 is a sigmoid, the default for this architecture.
+        if int("expert_gating_func").unwrap_or(2) != 2
+            || int("expert_weights_norm") != Some(1)
+            || int("expert_group_count").unwrap_or(1) > 1
+            || scale.is_some_and(|&s| s != 1.0)
+            || sections.is_some_and(|s| s.iter().any(|&n| n != 0))
+            || glm.dense_layers > layers
+            || [glm.dense_hidden, glm.shared_hidden].contains(&0)
+            || glm.dense_hidden.max(glm.shared_hidden) > u32::MAX as usize
+        {
+            return Err("unsupported GLM-4.5 routing, rotation or feed-forward settings".into());
+        }
+        Ok(glm)
+    }
+}
+
 // A dense pre-norm decoder with an explicit head width. The attention
 // projection can be wider than the residual stream.
 pub(crate) struct Config {
@@ -17,7 +52,7 @@ pub(crate) struct Config {
     pub context: usize,
     pub eps: f32,
     pub qk_norm: bool,
-    /// Qwen2 adds learned biases to the query, key and value projections.
+    /// Qwen2 and GLM-4.5 add learned biases to the query, key and value projections.
     pub qkv_bias: bool,
     /// Mixture-of-experts layers: experts per layer and experts used per
     /// token. Zero experts means dense feed-forward layers.
@@ -35,6 +70,8 @@ pub(crate) struct Config {
     pub logit_scale: f32,
     /// Bound of the logits, applied as `cap * tanh(logit / cap)`.
     pub logit_cap: Option<f32>,
+    /// What GLM-4.5 adds to the uniform layers.
+    pub glm: Option<Glm>,
     /// Settings of the hybrid Qwen4 decoder.
     pub hybrid: Option<Settings>,
     /// Settings of the Gemma 4 decoder.
@@ -49,6 +86,7 @@ impl Config {
         if !matches!(
             arch,
             "gemma4"
+                | "glm4moe"
                 | "mistral3"
                 | "llama"
                 | "muse-glimmer"
@@ -64,7 +102,8 @@ impl Config {
         let float = |k: &str, default| meta.floats.get(&key(k)).copied().unwrap_or(default);
         let hybrid = arch == "qwen4exp";
         let gemma = arch == "gemma4";
-        let moe = hybrid || arch == "qwen3moe" || (gemma && int("expert_count").is_some());
+        let glm = arch == "glm4moe";
+        let moe = hybrid || glm || arch == "qwen3moe" || (gemma && int("expert_count").is_some());
         let prediction_blocks = int("nextn_predict_layers").unwrap_or(0);
         let layers = int("block_count")
             .unwrap_or(0)
@@ -134,7 +173,7 @@ impl Config {
             || !width.is_multiple_of(2)
             || !heads.is_multiple_of(kv_heads)
             || int("attention.value_length").unwrap_or(width) != width
-            || (rotary != width && !hybrid)
+            || (rotary != width && !hybrid && !glm)
             || rotary > width
             || !rotary.is_multiple_of(2)
             || (sliding != 0 && !glimmer && gemma.is_none())
@@ -200,11 +239,17 @@ impl Config {
             width,
             context,
             eps,
-            qk_norm: glimmer || matches!(arch, "qwen3" | "qwen3moe"),
-            qkv_bias: arch == "qwen2",
+            qk_norm: glimmer
+                || matches!(arch, "qwen3" | "qwen3moe")
+                || (glm
+                    && index
+                        .tensors
+                        .iter()
+                        .any(|t| t.name == "blk.0.attn_q_norm.weight")),
+            qkv_bias: glm || arch == "qwen2",
             experts: if moe { experts } else { 0 },
             experts_used,
-            rope_layout: if hybrid || matches!(arch, "qwen2" | "qwen3" | "qwen3moe") {
+            rope_layout: if hybrid || glm || matches!(arch, "qwen2" | "qwen3" | "qwen3moe") {
                 RopeLayout::SplitHalf
             } else {
                 RopeLayout::Adjacent
@@ -215,6 +260,11 @@ impl Config {
             window,
             logit_scale,
             logit_cap,
+            glm: if glm {
+                Some(Glm::parse(meta, layers, hidden)?)
+            } else {
+                None
+            },
             hybrid: if hybrid {
                 Some(Settings::parse(meta, arch, layers, dim)?)
             } else {
@@ -226,7 +276,22 @@ impl Config {
         })
     }
 
-    /// F32 vectors loaded once: norms, and Qwen2's projection biases.
+    /// The feed-forward width of a dense layer, `None` if it has experts.
+    pub fn dense_hidden(&self, layer: usize) -> Option<usize> {
+        match &self.glm {
+            Some(glm) => (layer < glm.dense_layers).then_some(glm.dense_hidden),
+            None => (self.experts == 0).then_some(self.hidden),
+        }
+    }
+
+    /// The widest feed-forward block of any layer.
+    pub fn widest_hidden(&self) -> usize {
+        self.glm.as_ref().map_or(self.hidden, |glm| {
+            self.hidden.max(glm.dense_hidden).max(glm.shared_hidden)
+        })
+    }
+
+    /// F32 vectors loaded once: norms, and projection and router biases.
     pub fn norm_values(&self) -> u128 {
         if let Some(hybrid) = &self.hybrid {
             return hybrid.vectors(self.dim, self.width);
@@ -240,6 +305,9 @@ impl Config {
         (blocks + 1) * self.dim as u128
             + pairs * self.width as u128 * u128::from(self.qk_norm)
             + self.layers as u128 * biases * u128::from(self.qkv_bias)
+            + self.glm.as_ref().map_or(0, |glm| {
+                (self.layers - glm.dense_layers) as u128 * self.experts as u128
+            })
     }
 
     /// Keys per position in the KV caches of all layers.
@@ -273,7 +341,12 @@ impl Config {
             + 3 * usize::from(self.glimmer)
             + 2 * usize::from(self.qk_norm)
             + 3 * usize::from(self.qkv_bias);
-        layer * self.layers + 1
+        let total = layer * self.layers + 1;
+        // GLM-4.5 dense layers have no router; the others have its bias and
+        // a shared expert.
+        self.glm.as_ref().map_or(total, |glm| {
+            total + 4 * (self.layers - glm.dense_layers) - glm.dense_layers
+        })
     }
 
     /// Positions a layer attends to, itself included; `None` is all of them.
