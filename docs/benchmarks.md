@@ -1,26 +1,270 @@
 # Benchmarks
 
-What Libellula does with dense and mixture-of-experts models, from one that fits in memory to one almost three times as large as the RAM of the machine. One table compares all but one of them at three memory budgets; then one dense and one mixture-of-experts model show what each option changes. The numbers describe these files on this machine: they are not a ranking of models or engines.
+Eight models on a laptop with 24 GB of RAM. The numbers describe these files on this machine: they are not a ranking of models or engines.
 
-With `--memory 8GiB` and the default cache policy (the Muse Glimmer row comes from its own section, with 6 GiB of cache and three generated tokens):
+## Results
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/decode-dark.svg">
-  <img src="benchmarks/decode-light.svg" alt="Decode speed of eight models with an 8 GiB memory budget, on a logarithmic scale; the table below has the values" width="760">
+  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/overview-dark.svg">
+  <img src="benchmarks/overview-light.svg" alt="File size and decode speed of eight models with an 8 GiB memory budget; the table below has the values" width="820">
 </picture>
+
+- **A model does not have to fit in RAM.** GLM-4.5-Air, a 68 GiB file, runs with a peak of 7.3 GiB.
+- **Mixture of experts is what makes large models usable.** At a similar file size it is about 30 to 45 times faster than a dense model: a token uses a few experts instead of every weight.
+- **A dense model larger than its budget is slow.** Every token reads again the weights that are not cached.
+
+<details>
+<summary>Exact values</summary>
 
 | Model | Kind | File | First token | Decode | Peak RSS |
 |---|---|---|---|---|---|
-| Ministral 3 3B Instruct Q4_K_M | dense | 2.0 GiB | 0.3 s | 73.8 tokens/s | 2.1 GiB |
-| Gemma 4 31B Q4_K_M | dense | 17.1 GiB | 8.6 s | 0.24 tokens/s | 7.9 GiB |
-| Qwen3 32B Q4_K_M | dense | 18.4 GiB | 7.9 s | 0.28 tokens/s | 7.3 GiB |
-| Muse Glimmer 1.5 30B BF16 | dense | 51.9 GiB | 50.9 s | 0.061 tokens/s | 6.4 GiB |
 | Gemma 4 26B A4B Q4_K_M | mixture of experts | 15.8 GiB | 3.8 s | 6.89 tokens/s | 7.0 GiB |
 | Qwen3 30B A3B Q4_K_M | mixture of experts | 17.3 GiB | 2.6 s | 12.4 tokens/s | 7.0 GiB |
 | Qwen4 35B A3B Q6_K | mixture of experts | 49.7 GiB | 4.0 s | 6.49 tokens/s | 6.9 GiB |
 | GLM-4.5-Air Q4_K_M | mixture of experts | 68.0 GiB | 15.8 s | 0.70 tokens/s | 7.3 GiB |
+| Ministral 3 3B Instruct Q4_K_M | dense | 2.0 GiB | 0.3 s | 73.8 tokens/s | 2.1 GiB |
+| Gemma 4 31B Q4_K_M | dense | 17.1 GiB | 8.6 s | 0.24 tokens/s | 7.9 GiB |
+| Qwen3 32B Q4_K_M | dense | 18.4 GiB | 7.9 s | 0.28 tokens/s | 7.3 GiB |
+| Muse Glimmer 1.5 30B BF16 | dense | 51.9 GiB | 50.9 s | 0.061 tokens/s | 6.4 GiB |
 
-## Models
+`--memory 8GiB`, 8 threads and the default cache policy. Muse Glimmer uses 6 GiB of cache and three generated tokens, the others 7 GiB.
+
+</details>
+
+## Which options to set
+
+| | Mixture of experts | Dense |
+|---|---|---|
+| `--memory` | 8GiB for the 26B to 35B models | More than the file, if RAM allows |
+| `--cache-policy` | `adaptive` (default) | `pinned` (default) |
+| `--threads` | The number of performance cores | The same |
+| `--prefill-batch` | 512 (default) | As long as the prompt, up to 512 |
+| Reads | Default | `--prefetch` |
+
+The sections below show the measurements behind each row.
+
+## Cache policy
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/policy-dark.svg">
+  <img src="benchmarks/policy-light.svg" alt="Decode speed of four mixture-of-experts models with the adaptive and lfu cache policies at 4, 8 and 12 GiB; the tables below have the values" width="820">
+</picture>
+
+When a token needs more weights than the cache holds, `lfu` evicts what the next token is about to use. `adaptive` keeps part of it, and is 1.4 to 3 times faster at 4GiB on three models of four. With more memory `lfu` can be slightly ahead, by about 8% on Gemma 4 and Qwen4 at 8GiB.
+
+<details>
+<summary>Every measurement</summary>
+
+| Model | `--memory` | Policy | TTFT | Decode | Minimum to maximum | Read | Peak RSS |
+|---|---|---|---|---|---|---|---|
+| Gemma 4 26B A4B | 4GiB | `lfu` | 3.5 s | 2.05 tokens/s | 2.02 to 2.06 | 107.9 GiB | 4.4 GiB |
+| Gemma 4 26B A4B | 4GiB | `adaptive` | 2.9 s | 5.44 tokens/s | 5.31 to 5.81 | 26.7 GiB | 4.8 GiB |
+| Gemma 4 26B A4B | 8GiB | `lfu` | 3.5 s | 7.48 tokens/s | 7.41 to 8.13 | 10.0 GiB | 7.5 GiB |
+| Gemma 4 26B A4B | 8GiB | `adaptive` | 3.8 s | 6.89 tokens/s | 6.86 to 7.24 | 11.5 GiB | 7.0 GiB |
+| Gemma 4 26B A4B | 12GiB | `lfu` | 3.8 s | 7.90 tokens/s | 7.57 to 8.36 | 8.9 GiB | 7.4 GiB |
+| Gemma 4 26B A4B | 12GiB | `adaptive` | 4.0 s | 8.13 tokens/s | 7.70 to 8.22 | 8.9 GiB | 7.6 GiB |
+| Qwen3 30B A3B | 4GiB | `lfu` | 2.2 s | 16.5 tokens/s | 15.8 to 16.9 | 19.2 GiB | 4.3 GiB |
+| Qwen3 30B A3B | 4GiB | `adaptive` | 1.1 s | 16.3 tokens/s | 13.2 to 16.6 | 19.2 GiB | 4.1 GiB |
+| Qwen3 30B A3B | 8GiB | `lfu` | 1.7 s | 12.1 tokens/s | 11.6 to 13.1 | 10.2 GiB | 7.5 GiB |
+| Qwen3 30B A3B | 8GiB | `adaptive` | 2.6 s | 12.4 tokens/s | 11.7 to 12.5 | 11.2 GiB | 7.0 GiB |
+| Qwen3 30B A3B | 12GiB | `lfu` | 2.3 s | 14.5 tokens/s | 13.1 to 16.4 | 8.8 GiB | 7.9 GiB |
+| Qwen3 30B A3B | 12GiB | `adaptive` | 2.5 s | 16.0 tokens/s | 14.9 to 17.2 | 8.8 GiB | 8.0 GiB |
+| Qwen4 35B A3B | 4GiB | `lfu` | 3.8 s | 1.97 tokens/s | 1.93 to 1.98 | 105.8 GiB | 5.0 GiB |
+| Qwen4 35B A3B | 4GiB | `adaptive` | 2.8 s | 5.99 tokens/s | 5.87 to 6.04 | 23.2 GiB | 5.0 GiB |
+| Qwen4 35B A3B | 8GiB | `lfu` | 3.5 s | 7.00 tokens/s | 6.86 to 7.16 | 10.9 GiB | 7.7 GiB |
+| Qwen4 35B A3B | 8GiB | `adaptive` | 4.0 s | 6.49 tokens/s | 6.38 to 6.55 | 12.1 GiB | 6.9 GiB |
+| Qwen4 35B A3B | 12GiB | `lfu` | 4.2 s | 7.16 tokens/s | 6.67 to 7.78 | 9.4 GiB | 7.6 GiB |
+| Qwen4 35B A3B | 12GiB | `adaptive` | 4.3 s | 7.38 tokens/s | 7.26 to 7.48 | 9.4 GiB | 7.6 GiB |
+| GLM-4.5-Air | 4GiB | `lfu` | 15.3 s | 0.56 tokens/s | 0.37 to 0.56 | 275.8 GiB | 4.5 GiB |
+| GLM-4.5-Air | 4GiB | `adaptive` | 15.9 s | 0.76 tokens/s | 0.67 to 0.82 | 192.3 GiB | 4.4 GiB |
+| GLM-4.5-Air | 8GiB | `lfu` | 15.7 s | 0.31 tokens/s | 0.29 to 0.31 | 275.8 GiB | 7.8 GiB |
+| GLM-4.5-Air | 8GiB | `adaptive` | 15.8 s | 0.70 tokens/s | 0.63 to 0.80 | 116.5 GiB | 7.3 GiB |
+| GLM-4.5-Air | 12GiB | `lfu` | 19.8 s | 0.30 tokens/s | 0.25 to 0.31 | 106.5 GiB | 7.9 GiB |
+| GLM-4.5-Air | 12GiB | `adaptive` | 15.6 s | 0.37 tokens/s | 0.30 to 0.40 | 95.2 GiB | 7.4 GiB |
+
+- `lfu` never hits on Gemma 4 and Qwen4 at 4GiB, nor on GLM-4.5-Air at 4GiB and 8GiB. On Qwen3 the two policies are within the noise.
+- GLM-4.5-Air was slower with 12GiB than with less, although it read less. Its runs varied more than the others, with 9 to 13 GB of swap in use, so memory pressure is a possible cause; the runs do not establish it.
+
+</details>
+
+## Memory
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/memory-dark.svg">
+  <img src="benchmarks/memory-light.svg" alt="Decode speed and data read of Qwen4 35B A3B by memory budget, for the adaptive, lfu and pinned policies; the table below has the values" width="820">
+</picture>
+
+**Mixture of experts:** more memory helps until the experts a prompt uses fit, at about 7 GiB of cache here. After that it changes little.
+
+**Dense:** below the size of the file, more memory read less but did not add speed.
+
+<details>
+<summary>Every measurement</summary>
+
+Mixture of experts, Qwen4 35B A3B:
+
+| `--memory` | `--cache` | Policy | TTFT | Decode | Read | Peak RSS |
+|---|---|---|---|---|---|---|
+| 1GiB | 512MiB | `lfu` | 3.5 s | 1.99 tokens/s | 105.8 GiB | 2.2 GiB |
+| 2GiB | 1GiB | `lfu` | 3.0 s | 1.88 tokens/s | 105.8 GiB | 2.8 GiB |
+| 2GiB | 1GiB | `pinned` | 4.7 s | 2.33 tokens/s | 102.0 GiB | 1.8 GiB |
+| 2GiB | 1GiB | `adaptive` | 2.1 s | 3.03 tokens/s | 76.4 GiB | 2.5 GiB |
+| 4GiB | 3GiB | `lfu` | 3.5 s | 1.80 tokens/s | 105.8 GiB | 4.5 GiB |
+| 4GiB | 3GiB | `pinned` | 4.7 s | 2.22 tokens/s | 99.0 GiB | 3.8 GiB |
+| 4GiB | 3GiB | `adaptive` | 3.1 s | 5.22 tokens/s | 23.2 GiB | 4.8 GiB |
+| 8GiB | 7GiB | `lfu` | 3.8 s | 6.46 tokens/s | 10.9 GiB | 7.7 GiB |
+| 8GiB | 7GiB | `lru` | 4.2 s | 5.69 tokens/s | 10.9 GiB | 7.4 GiB |
+| 8GiB | 7GiB | `pinned` | 6.7 s | 2.28 tokens/s | 91.2 GiB | 7.1 GiB |
+| 8GiB | 7GiB | `adaptive` | 4.1 s | 5.23 tokens/s | 12.1 GiB | 6.6 GiB |
+| 12GiB | 11GiB | `lfu` | 3.6 s | 6.57 tokens/s | 9.4 GiB | 7.6 GiB |
+
+Dense, comparison:
+
+| Model | `--memory` | Policy | TTFT | Decode | Minimum to maximum | Read | Peak RSS |
+|---|---|---|---|---|---|---|---|
+| Ministral 3 3B Instruct | 4GiB | `pinned` | 0.3 s | 72.3 tokens/s | 64.9 to 75.1 | 2.0 GiB | 2.1 GiB |
+| Ministral 3 3B Instruct | 8GiB | `pinned` | 0.3 s | 73.8 tokens/s | 69.1 to 76.3 | 2.0 GiB | 2.1 GiB |
+| Ministral 3 3B Instruct | 12GiB | `pinned` | 0.4 s | 68.9 tokens/s | 67.9 to 72.7 | 2.0 GiB | 2.1 GiB |
+| Gemma 4 31B | 4GiB | `pinned` | 7.5 s | 0.22 tokens/s | 0.22 to 0.23 | 115.4 GiB | 4.2 GiB |
+| Gemma 4 31B | 8GiB | `pinned` | 8.6 s | 0.24 tokens/s | 0.24 to 0.26 | 87.4 GiB | 7.9 GiB |
+| Gemma 4 31B | 12GiB | `pinned` | 9.3 s | 0.22 tokens/s | 0.22 to 0.24 | 59.4 GiB | 11.3 GiB |
+| Qwen3 32B | 4GiB | `pinned` | 7.2 s | 0.26 tokens/s | 0.26 to 0.26 | 122.9 GiB | 4.0 GiB |
+| Qwen3 32B | 8GiB | `pinned` | 7.9 s | 0.28 tokens/s | 0.25 to 0.31 | 94.9 GiB | 7.3 GiB |
+| Qwen3 32B | 12GiB | `pinned` | 8.9 s | 0.22 tokens/s | 0.21 to 0.24 | 66.9 GiB | 11.2 GiB |
+
+Dense, Muse Glimmer 1.5 30B:
+
+| `--memory` | `--cache` | TTFT | Decode (minimum to maximum) | Read | Peak RSS |
+|---|---|---|---|---|---|
+| 2GiB | 0 | 50.7 s | 0.060 tokens/s (0.059 to 0.060) | 148.1 GiB | 2.1 GiB |
+| 8GiB | 6GiB | 50.9 s | 0.061 tokens/s (0.051 to 0.061) | 136.1 GiB | 6.4 GiB |
+| 14GiB | 12GiB | 55.1 s | 0.036 tokens/s (0.034 to 0.057) | 124.1 GiB | 12.3 GiB |
+
+- Gemma 4 31B and Qwen3 32B read about half as much at 12GiB as at 4GiB, at about the same speed. Their files are smaller than the RAM, so repeated reads may come from the OS page cache, and a smaller budget leaves it more room. The runs do not measure how much came from that cache, so this is a likely cause, not a verified one. The same may be why Qwen3 30B A3B is not slower at 4GiB.
+- On Muse Glimmer at 14GiB two runs of three were much slower and one was close to the others; memory pressure from the other applications is the likely cause, not a measured one.
+- Peak RSS can exceed `--memory`, which does not cover the tokenizer and metadata.
+
+</details>
+
+## Threads
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/threads-dark.svg">
+  <img src="benchmarks/threads-light.svg" alt="Decode speed and time to first token of Qwen4 35B A3B from 1 to 12 threads; the tables below have the values" width="820">
+</picture>
+
+**Mixture of experts:** fastest with one thread per performance core. **Dense:** threads shorten the prompt and barely change decode, which waits for the storage.
+
+<details>
+<summary>Every measurement</summary>
+
+Mixture of experts, Qwen4 35B A3B:
+
+| `--threads` | TTFT | Decode |
+|---|---|---|
+| 1 | 11.7 s | 2.11 tokens/s |
+| 2 | 6.9 s | 3.67 tokens/s |
+| 4 | 4.8 s | 5.71 tokens/s |
+| 8 | 3.8 s | 6.46 tokens/s |
+| 12 | 4.2 s | 4.28 tokens/s |
+
+Dense, Muse Glimmer 1.5 30B:
+
+| `--threads` | TTFT | Decode |
+|---|---|---|
+| 4 | 80.5 s | 0.055 tokens/s |
+| 8 | 50.7 s | 0.060 tokens/s |
+| 12 | 45.7 s | 0.058 tokens/s |
+
+</details>
+
+## Prefill batch and reads
+
+- **Prefill batch:** one that holds the whole prompt reads the least and gives the first token soonest.
+- **Reads:** `--prefetch` helps the dense model a little. With experts mostly in cache, the ways of reading do not differ beyond the noise.
+
+<details>
+<summary>Every measurement</summary>
+
+Prefill batch, Qwen4 35B A3B, 384-token prompt and two generated tokens:
+
+| `--prefill-batch` | TTFT | Prefill | Read |
+|---|---|---|---|
+| 1 | 45.9 s | 8.4 tokens/s | 67.5 GiB |
+| 16 | 38.3 s | 10.1 tokens/s | 46.9 GiB |
+| 64 | 47.4 s | 8.1 tokens/s | 57.8 GiB |
+| 512 (384 used) | 35.7 s | 10.8 tokens/s | 17.8 GiB |
+
+Prefill batch, Muse Glimmer 1.5 30B, 23-token prompt:
+
+| `--prefill-batch` | TTFT | Read |
+|---|---|---|
+| 8 | 78.3 s | 241.9 GiB |
+| 64 (23 used) | 50.7 s | 148.1 GiB |
+
+Reads and activations, Qwen4 35B A3B:
+
+| Option | TTFT | Decode (minimum to maximum) |
+|---|---|---|
+| sequential reads, `--q8` (base command) | 3.8 s | 6.46 tokens/s (5.96 to 6.85) |
+| `--prefetch` | 4.2 s | 6.21 tokens/s (0.53 to 6.75) |
+| `--adaptive` | 4.0 s | 6.75 tokens/s (5.44 to 6.83) |
+| `--pool` instead of `--q8` | 4.5 s | 5.73 tokens/s (3.56 to 5.80) |
+
+Reads, Muse Glimmer 1.5 30B. Its weights are BF16, for which `--q8` changes nothing:
+
+| Option | TTFT | Decode |
+|---|---|---|
+| sequential | 61.7 s | 0.057 tokens/s |
+| `--prefetch` (base command) | 50.7 s | 0.060 tokens/s |
+| `--adaptive` | 57.1 s | 0.059 tokens/s |
+
+</details>
+
+## Reproduce
+
+Medians of three runs on an Apple M4 Pro with macOS 15.5. Other applications were open and the OS page cache was not cleared.
+
+<details>
+<summary>Method and commands</summary>
+
+- **Libellula** 0.1.0, built with `cargo build --release --locked` and rustc 1.98.1: commit `6fa17c4334046a1eb33ee03b9119e39b30373e14` for the comparison (`13332cf5bca1abf71ebda7d7169e2fdb95561dae`, which adds its architecture, for GLM-4.5-Air), `cbb4cf10d902fe9d6cc0c709abca36c361f2d9b5` for the Qwen4 and Muse Glimmer tables that vary one option.
+- **Machine:** Apple M4 Pro, 12 CPU cores, 24 GB of RAM, internal SSD, macOS 15.5, on AC power.
+- **Runs:** one process at a time. After a discarded warm-up, each configuration ran once per round for three rounds, and the rounds started at different points of the list. Tables show the median of three.
+- **Not controlled:** other applications were open and 6 to 15 GB of swap was in use, recorded per run in the CSV files. The OS page cache was not cleared, so some reads came from RAM. A few runs slowed down several times over; the raw data keeps them.
+- **Prompts:** the short one is "Il sistema solare ha otto pianeti. In ordine di distanza dal Sole sono: Mercurio, Venere," (23 to 27 tokens, depending on the model). The long one is 384 tokens; its IDs are in the CSV file.
+- **Terms:** TTFT is the time to the first token, setup included. Decode is the rate of the tokens after the first. Read is what the process asked of the file in the whole run.
+- **Outputs:** each model generated the same tokens in every configuration, except Qwen4 with `--pool`. That option does not quantize activations, so its logits differ slightly: it gave the same first 16 tokens and then different ones.
+- **Dense decode** is measured on few tokens: two for Muse Glimmer, about 17 s each, and seven for Gemma 4 31B and Qwen3 32B.
+
+Instruct models get the prompt as it is, without their chat format: that can degrade the text, not the speed.
+
+The comparison runs these commands for `4GiB`, `8GiB` and `12GiB`, with 1 GiB less of cache:
+
+```sh
+# Dense; Gemma 4 31B and Qwen3 32B generate 8 tokens, Ministral 3 32.
+libellula benchmark inference "$MODEL" --prompt "$PROMPT" --max-tokens 8 \
+  --memory 8GiB --cache 7GiB --cache-policy pinned --threads 8 --prefill-batch 64 --prefetch --q8 --csv
+# Mixture of experts, with the policies adaptive (the default) and lfu.
+libellula benchmark inference "$MODEL" --prompt "$PROMPT" --max-tokens 32 \
+  --memory 8GiB --cache 7GiB --cache-policy adaptive --threads 8 --prefill-batch 512 --q8 --csv
+```
+
+The commits above still defaulted to `lfu` for mixture of experts. Every run names its policy, so the change of default does not affect the results.
+
+The Qwen4 and Muse Glimmer tables that vary one option start from these commands:
+
+```sh
+libellula benchmark inference Muse-Glimmer-1.5-30B-BF16.gguf --prompt "$PROMPT" --max-tokens 3 \
+  --memory 2GiB --cache 0 --cache-policy pinned --threads 8 --prefill-batch 64 --prefetch --csv
+libellula benchmark inference Qwen4-35B-A3B-Q6_K.gguf --prompt "$PROMPT" --max-tokens 32 \
+  --memory 8GiB --cache 7GiB --cache-policy lfu --threads 8 --prefill-batch 512 --q8 --csv
+```
+
+</details>
+
+<details>
+<summary>Models: repository, revision, file and SHA-256</summary>
 
 - **Ministral 3 3B Instruct**, dense, architecture `mistral3`, from [`mistralai/Ministral-3-3B-Instruct-2512-BF16`](https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512-BF16)
   - Repository: [`lmstudio-community/Ministral-3-3B-Instruct-2512-GGUF`](https://huggingface.co/lmstudio-community/Ministral-3-3B-Instruct-2512-GGUF/tree/94b49547f1931930f002226bc0a68b5f10a4ee25), revision `94b49547f1931930f002226bc0a68b5f10a4ee25`
@@ -50,7 +294,6 @@ With `--memory 8GiB` and the default cache policy (the Muse Glimmer row comes fr
   - Repository: [`bartowski/Qwen4-35B-A3B-GGUF`](https://huggingface.co/bartowski/Qwen4-35B-A3B-GGUF/tree/beca70cfdea28322e3ed11e224848936fb0ccfc6), revision `beca70cfdea28322e3ed11e224848936fb0ccfc6`
   - File: `Qwen4-35B-A3B-Q6_K.gguf`, 53,339,214,112 bytes (49.7 GiB)
   - SHA-256: `2b424fdbea8fdc8ca74bd3ebf5b2558c987c33fb083607d331eb07c795fc784d`
-
 - **GLM-4.5-Air**, mixture of experts, architecture `glm4moe`, from [`zai-org/GLM-4.5-Air`](https://huggingface.co/zai-org/GLM-4.5-Air)
   - Repository: [`unsloth/GLM-4.5-Air-GGUF`](https://huggingface.co/unsloth/GLM-4.5-Air-GGUF/tree/506d64aa8c5cfe9dbbf00bc7a15739438f83204d), revision `506d64aa8c5cfe9dbbf00bc7a15739438f83204d`
   - Files, 72,975,748,384 bytes together (68.0 GiB):
@@ -59,209 +302,15 @@ With `--memory 8GiB` and the default cache policy (the Muse Glimmer row comes fr
 
 The license is MIT for GLM-4.5-Air and Apache-2.0 for the others. About 20 GiB of the Qwen4 file is a table of n-gram embeddings that Libellula reads by row, so its size overstates the weights a token needs.
 
-## Setup
-
-- **Libellula** 0.1.0, built with `cargo build --release --locked` and rustc 1.98.1: commit `6fa17c4334046a1eb33ee03b9119e39b30373e14` for the comparison (`13332cf5bca1abf71ebda7d7169e2fdb95561dae`, which adds its architecture, for GLM-4.5-Air), `cbb4cf10d902fe9d6cc0c709abca36c361f2d9b5` for the two detailed sections and every Muse Glimmer number.
-- **Machine:** Apple M4 Pro, 12 CPU cores, 24 GB of RAM, internal SSD, macOS 15.5, on AC power.
-- **Runs:** one process at a time. After a discarded warm-up, each configuration ran once per round for three rounds, and the rounds started at different points of the list. Tables show the median of three.
-- **Not controlled:** other applications were open and 6 to 15 GB of swap was in use, recorded per run in the CSV files. The OS page cache was not cleared, so some reads came from RAM. A few runs slowed down several times over; the raw data keeps them.
-- **Prompts:** the short one is "Il sistema solare ha otto pianeti. In ordine di distanza dal Sole sono: Mercurio, Venere," (23 to 27 tokens, depending on the model). The long one is 384 tokens; its IDs are in the CSV file.
-
-Instruct models get the prompt as it is, without their chat format: that can degrade the text, not the speed.
-
-The comparison runs these commands for `4GiB`, `8GiB` and `12GiB`, with 1 GiB less of cache:
-
-```sh
-# Dense; Gemma 4 31B and Qwen3 32B generate 8 tokens, Ministral 3 32.
-libellula benchmark inference "$MODEL" --prompt "$PROMPT" --max-tokens 8 \
-  --memory 8GiB --cache 7GiB --cache-policy pinned --threads 8 --prefill-batch 64 --prefetch --q8 --csv
-# Mixture of experts, with the policies adaptive (the default) and lfu.
-libellula benchmark inference "$MODEL" --prompt "$PROMPT" --max-tokens 32 \
-  --memory 8GiB --cache 7GiB --cache-policy adaptive --threads 8 --prefill-batch 512 --q8 --csv
-```
-
-The commits above still defaulted to `lfu` for mixture of experts. Every run names its policy, so the change of default does not affect the results.
-
-The tables of the detailed sections change one option of these commands:
-
-```sh
-libellula benchmark inference Muse-Glimmer-1.5-30B-BF16.gguf --prompt "$PROMPT" --max-tokens 3 \
-  --memory 2GiB --cache 0 --cache-policy pinned --threads 8 --prefill-batch 64 --prefetch --csv
-libellula benchmark inference Qwen4-35B-A3B-Q6_K.gguf --prompt "$PROMPT" --max-tokens 32 \
-  --memory 8GiB --cache 7GiB --cache-policy lfu --threads 8 --prefill-batch 512 --q8 --csv
-```
-
-TTFT is the time to the first token, setup included. Decode is the rate of the tokens after the first. Read is what the process asked of the file in the whole run.
-
-## Comparison
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/policy-dark.svg">
-  <img src="benchmarks/policy-light.svg" alt="Decode speed of four mixture-of-experts models with the adaptive and lfu cache policies at 4, 8 and 12 GiB; the table below has the values" width="760">
-</picture>
-
-<details>
-<summary>All measurements, dense models included</summary>
-
-| Model | `--memory` | Policy | TTFT | Decode | Minimum to maximum | Read | Peak RSS |
-|---|---|---|---|---|---|---|---|
-| Ministral 3 3B Instruct | 4GiB | `pinned` | 0.3 s | 72.3 tokens/s | 64.9 to 75.1 | 2.0 GiB | 2.1 GiB |
-| Ministral 3 3B Instruct | 8GiB | `pinned` | 0.3 s | 73.8 tokens/s | 69.1 to 76.3 | 2.0 GiB | 2.1 GiB |
-| Ministral 3 3B Instruct | 12GiB | `pinned` | 0.4 s | 68.9 tokens/s | 67.9 to 72.7 | 2.0 GiB | 2.1 GiB |
-| Gemma 4 31B | 4GiB | `pinned` | 7.5 s | 0.22 tokens/s | 0.22 to 0.23 | 115.4 GiB | 4.2 GiB |
-| Gemma 4 31B | 8GiB | `pinned` | 8.6 s | 0.24 tokens/s | 0.24 to 0.26 | 87.4 GiB | 7.9 GiB |
-| Gemma 4 31B | 12GiB | `pinned` | 9.3 s | 0.22 tokens/s | 0.22 to 0.24 | 59.4 GiB | 11.3 GiB |
-| Qwen3 32B | 4GiB | `pinned` | 7.2 s | 0.26 tokens/s | 0.26 to 0.26 | 122.9 GiB | 4.0 GiB |
-| Qwen3 32B | 8GiB | `pinned` | 7.9 s | 0.28 tokens/s | 0.25 to 0.31 | 94.9 GiB | 7.3 GiB |
-| Qwen3 32B | 12GiB | `pinned` | 8.9 s | 0.22 tokens/s | 0.21 to 0.24 | 66.9 GiB | 11.2 GiB |
-| Gemma 4 26B A4B | 4GiB | `lfu` | 3.5 s | 2.05 tokens/s | 2.02 to 2.06 | 107.9 GiB | 4.4 GiB |
-| Gemma 4 26B A4B | 4GiB | `adaptive` | 2.9 s | 5.44 tokens/s | 5.31 to 5.81 | 26.7 GiB | 4.8 GiB |
-| Gemma 4 26B A4B | 8GiB | `lfu` | 3.5 s | 7.48 tokens/s | 7.41 to 8.13 | 10.0 GiB | 7.5 GiB |
-| Gemma 4 26B A4B | 8GiB | `adaptive` | 3.8 s | 6.89 tokens/s | 6.86 to 7.24 | 11.5 GiB | 7.0 GiB |
-| Gemma 4 26B A4B | 12GiB | `lfu` | 3.8 s | 7.90 tokens/s | 7.57 to 8.36 | 8.9 GiB | 7.4 GiB |
-| Gemma 4 26B A4B | 12GiB | `adaptive` | 4.0 s | 8.13 tokens/s | 7.70 to 8.22 | 8.9 GiB | 7.6 GiB |
-| Qwen3 30B A3B | 4GiB | `lfu` | 2.2 s | 16.5 tokens/s | 15.8 to 16.9 | 19.2 GiB | 4.3 GiB |
-| Qwen3 30B A3B | 4GiB | `adaptive` | 1.1 s | 16.3 tokens/s | 13.2 to 16.6 | 19.2 GiB | 4.1 GiB |
-| Qwen3 30B A3B | 8GiB | `lfu` | 1.7 s | 12.1 tokens/s | 11.6 to 13.1 | 10.2 GiB | 7.5 GiB |
-| Qwen3 30B A3B | 8GiB | `adaptive` | 2.6 s | 12.4 tokens/s | 11.7 to 12.5 | 11.2 GiB | 7.0 GiB |
-| Qwen3 30B A3B | 12GiB | `lfu` | 2.3 s | 14.5 tokens/s | 13.1 to 16.4 | 8.8 GiB | 7.9 GiB |
-| Qwen3 30B A3B | 12GiB | `adaptive` | 2.5 s | 16.0 tokens/s | 14.9 to 17.2 | 8.8 GiB | 8.0 GiB |
-| Qwen4 35B A3B | 4GiB | `lfu` | 3.8 s | 1.97 tokens/s | 1.93 to 1.98 | 105.8 GiB | 5.0 GiB |
-| Qwen4 35B A3B | 4GiB | `adaptive` | 2.8 s | 5.99 tokens/s | 5.87 to 6.04 | 23.2 GiB | 5.0 GiB |
-| Qwen4 35B A3B | 8GiB | `lfu` | 3.5 s | 7.00 tokens/s | 6.86 to 7.16 | 10.9 GiB | 7.7 GiB |
-| Qwen4 35B A3B | 8GiB | `adaptive` | 4.0 s | 6.49 tokens/s | 6.38 to 6.55 | 12.1 GiB | 6.9 GiB |
-| Qwen4 35B A3B | 12GiB | `lfu` | 4.2 s | 7.16 tokens/s | 6.67 to 7.78 | 9.4 GiB | 7.6 GiB |
-| Qwen4 35B A3B | 12GiB | `adaptive` | 4.3 s | 7.38 tokens/s | 7.26 to 7.48 | 9.4 GiB | 7.6 GiB |
-| GLM-4.5-Air | 4GiB | `lfu` | 15.3 s | 0.56 tokens/s | 0.37 to 0.56 | 275.8 GiB | 4.5 GiB |
-| GLM-4.5-Air | 4GiB | `adaptive` | 15.9 s | 0.76 tokens/s | 0.67 to 0.82 | 192.3 GiB | 4.4 GiB |
-| GLM-4.5-Air | 8GiB | `lfu` | 15.7 s | 0.31 tokens/s | 0.29 to 0.31 | 275.8 GiB | 7.8 GiB |
-| GLM-4.5-Air | 8GiB | `adaptive` | 15.8 s | 0.70 tokens/s | 0.63 to 0.80 | 116.5 GiB | 7.3 GiB |
-| GLM-4.5-Air | 12GiB | `lfu` | 19.8 s | 0.30 tokens/s | 0.25 to 0.31 | 106.5 GiB | 7.9 GiB |
-| GLM-4.5-Air | 12GiB | `adaptive` | 15.6 s | 0.37 tokens/s | 0.30 to 0.40 | 95.2 GiB | 7.4 GiB |
-
 </details>
 
-Each model generated the same tokens in every configuration.
-
-- **Mixture of experts and dense models of similar size** differ by more than an order of magnitude: a token uses a few experts of the first and every weight of the second.
-- **`lfu`** never hits on Gemma 4 and Qwen4 at 4GiB, nor on GLM-4.5-Air at 4GiB and 8GiB, where one token cycles through more weights than the cache holds. `adaptive` is 2.7 and 3.0 times faster on the first two, and 1.4 and 2.3 times on GLM-4.5-Air. At 8GiB `lfu` is about 8% faster on Gemma 4 and Qwen4. This is why `adaptive` is the default. On Qwen3 the two are within the noise.
-- **More memory does not speed up the dense models of 17 to 18 GiB**, although they read about half as much. Their files are smaller than the RAM, so repeated reads may come from the OS page cache, and a smaller budget leaves it more room. The same may be why Qwen3 30B A3B is not slower at 4GiB. The runs do not measure how much came from that cache, so this is a likely cause, not a verified one.
-- **GLM-4.5-Air was slower with 12GiB** than with less, although it read less. Its runs varied more than the others, with 9 to 13 GB of swap in use, so memory pressure is a possible cause; the runs do not establish it.
-
-## Dense: Muse Glimmer 1.5 30B
-
-Every configuration generated the same three tokens. Decode is measured on two of them, about 17 s each: a dense model needs every weight for every token, so the storage sets the pace. The weights are BF16, for which `--q8` changes nothing.
-
-### Memory budget
-
-| `--memory` | `--cache` | TTFT | Decode (minimum to maximum) | Read | Peak RSS |
-|---|---|---|---|---|---|
-| 2GiB | 0 | 50.7 s | 0.060 tokens/s (0.059 to 0.060) | 148.1 GiB | 2.1 GiB |
-| 8GiB | 6GiB | 50.9 s | 0.061 tokens/s (0.051 to 0.061) | 136.1 GiB | 6.4 GiB |
-| 14GiB | 12GiB | 55.1 s | 0.036 tokens/s (0.034 to 0.057) | 124.1 GiB | 12.3 GiB |
-
-More cache reads less but was not faster here. At 14GiB two runs of three were much slower and one was close to the others; memory pressure from the other applications is the likely cause, not a measured one.
-
-### Threads
-
-| `--threads` | TTFT | Decode |
-|---|---|---|
-| 4 | 80.5 s | 0.055 tokens/s |
-| 8 | 50.7 s | 0.060 tokens/s |
-| 12 | 45.7 s | 0.058 tokens/s |
-
-Threads shorten the prompt, where each weight read serves many positions, and barely change decode.
-
-### Reads
-
-| Option | TTFT | Decode |
-|---|---|---|
-| sequential | 61.7 s | 0.057 tokens/s |
-| `--prefetch` (base command) | 50.7 s | 0.060 tokens/s |
-| `--adaptive` | 57.1 s | 0.059 tokens/s |
-
-### Prefill batch, 23-token prompt
-
-| `--prefill-batch` | TTFT | Read |
-|---|---|---|
-| 8 | 78.3 s | 241.9 GiB |
-| 64 (23 used) | 50.7 s | 148.1 GiB |
-
-A batch of 8 reads the model three times for this prompt, a batch that holds all of it once.
-
-## Mixture of experts: Qwen4 35B A3B
-
-With the short prompt, every `--q8` configuration generated the same 32 tokens. `--pool` does not quantize activations, so its logits differ slightly: it generated the same first 16 tokens and then different ones.
-
-### Memory budget and cache policy
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/qwen4-memory-dark.svg">
-  <img src="benchmarks/qwen4-memory-light.svg" alt="Decode speed and data read of Qwen4 35B A3B by memory budget, for the adaptive, lfu and pinned policies; the table below has the values" width="760">
-</picture>
-
-| `--memory` | `--cache` | Policy | TTFT | Decode | Read | Peak RSS |
-|---|---|---|---|---|---|---|
-| 1GiB | 512MiB | `lfu` | 3.5 s | 1.99 tokens/s | 105.8 GiB | 2.2 GiB |
-| 2GiB | 1GiB | `lfu` | 3.0 s | 1.88 tokens/s | 105.8 GiB | 2.8 GiB |
-| 2GiB | 1GiB | `pinned` | 4.7 s | 2.33 tokens/s | 102.0 GiB | 1.8 GiB |
-| 2GiB | 1GiB | `adaptive` | 2.1 s | 3.03 tokens/s | 76.4 GiB | 2.5 GiB |
-| 4GiB | 3GiB | `lfu` | 3.5 s | 1.80 tokens/s | 105.8 GiB | 4.5 GiB |
-| 4GiB | 3GiB | `pinned` | 4.7 s | 2.22 tokens/s | 99.0 GiB | 3.8 GiB |
-| 4GiB | 3GiB | `adaptive` | 3.1 s | 5.22 tokens/s | 23.2 GiB | 4.8 GiB |
-| 8GiB | 7GiB | `lfu` | 3.8 s | 6.46 tokens/s | 10.9 GiB | 7.7 GiB |
-| 8GiB | 7GiB | `lru` | 4.2 s | 5.69 tokens/s | 10.9 GiB | 7.4 GiB |
-| 8GiB | 7GiB | `pinned` | 6.7 s | 2.28 tokens/s | 91.2 GiB | 7.1 GiB |
-| 8GiB | 7GiB | `adaptive` | 4.1 s | 5.23 tokens/s | 12.1 GiB | 6.6 GiB |
-| 12GiB | 11GiB | `lfu` | 3.6 s | 6.57 tokens/s | 9.4 GiB | 7.6 GiB |
-
-With 3 GiB of cache or less, `lfu` never hits: each token cycles through more weights than the cache holds and evicts the ones the next token needs. `adaptive` keeps part of them, and at 4GiB reads 4.6 times less and decodes 2.9 times faster. From 7 GiB of cache the experts this prompt uses mostly fit, and more memory changes little.
-
-Peak RSS can exceed `--memory`, which does not cover the tokenizer and metadata.
-
-### Threads
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/qwen4-threads-dark.svg">
-  <img src="benchmarks/qwen4-threads-light.svg" alt="Decode speed and time to first token of Qwen4 35B A3B from 1 to 12 threads; the table below has the values" width="760">
-</picture>
-
-| `--threads` | TTFT | Decode |
-|---|---|---|
-| 1 | 11.7 s | 2.11 tokens/s |
-| 2 | 6.9 s | 3.67 tokens/s |
-| 4 | 4.8 s | 5.71 tokens/s |
-| 8 | 3.8 s | 6.46 tokens/s |
-| 12 | 4.2 s | 4.28 tokens/s |
-
-Twelve threads are slower than eight on this machine, which has 8 performance and 4 efficiency cores.
-
-### Reads and activations
-
-| Option | TTFT | Decode (minimum to maximum) |
-|---|---|---|
-| sequential reads, `--q8` (base command) | 3.8 s | 6.46 tokens/s (5.96 to 6.85) |
-| `--prefetch` | 4.2 s | 6.21 tokens/s (0.53 to 6.75) |
-| `--adaptive` | 4.0 s | 6.75 tokens/s (5.44 to 6.83) |
-| `--pool` instead of `--q8` | 4.5 s | 5.73 tokens/s (3.56 to 5.80) |
-
-The three ways of reading do not differ beyond the noise when most weights are cached.
-
-### Prefill batch, 384-token prompt
-
-| `--prefill-batch` | TTFT | Prefill | Read |
-|---|---|---|---|
-| 1 | 45.9 s | 8.4 tokens/s | 67.5 GiB |
-| 16 | 38.3 s | 10.1 tokens/s | 46.9 GiB |
-| 64 | 47.4 s | 8.1 tokens/s | 57.8 GiB |
-| 512 (384 used) | 35.7 s | 10.8 tokens/s | 17.8 GiB |
-
-These runs generate two tokens. Read covers the whole run.
-
-## Raw data
+<details>
+<summary>Raw data</summary>
 
 The charts are drawn from these files. One row per run, warm-up included, as `--csv` prints it, after columns that identify the run: `axis`, `value`, `round`, `commit` and `swap_used_mib_before`, and in the comparison `model`.
 
 - [Comparison](https://github.com/lucas-puerari/libellula/blob/main/docs/benchmarks/common.csv)
 - [Muse Glimmer 1.5 30B, BF16](https://github.com/lucas-puerari/libellula/blob/main/docs/benchmarks/muse-glimmer-1.5-30b-bf16.csv)
 - [Qwen4 35B A3B, Q6_K](https://github.com/lucas-puerari/libellula/blob/main/docs/benchmarks/qwen4-35b-a3b-q6_k.csv)
+
+</details>
