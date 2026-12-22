@@ -190,6 +190,9 @@ struct Shared {
 
 impl Shared {
     /// Return the next epoch, or None on shutdown. Spin first, then park.
+    /// `seen` can be one ahead of the published epoch, when the worker took a
+    /// job from its slot before the poster published it, so only a later
+    /// epoch counts as new.
     fn wait(&self, seen: usize) -> Option<usize> {
         let start = Instant::now();
         let mut spins = 0_u32;
@@ -198,7 +201,7 @@ impl Shared {
                 return None;
             }
             let epoch = self.epoch.load(Ordering::Acquire);
-            if epoch != seen {
+            if epoch > seen {
                 return Some(epoch);
             }
             spins = spins.wrapping_add(1);
@@ -213,7 +216,7 @@ impl Shared {
             // Wait only while no job or stop has been posted, rechecking
             // under the lock after every wakeup.
             let idle = |(): &mut ()| {
-                self.epoch.load(Ordering::SeqCst) == seen && !self.stop.load(Ordering::SeqCst)
+                self.epoch.load(Ordering::SeqCst) <= seen && !self.stop.load(Ordering::SeqCst)
             };
             drop(self.wake.wait_while(guard, idle).unwrap());
             self.sleepers.fetch_sub(1, Ordering::SeqCst);
@@ -608,4 +611,48 @@ fn split(values: &[f32], counts: &[usize], batch: usize) -> Vec<Vec<Vec<f32>>> {
         }
     }
     parts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_worker_claims_a_job_once_even_before_its_epoch_is_published() {
+        // The poster is paused between filling the slot for epoch 2 and
+        // publishing it, while a worker that sat out job 1 wakes up late.
+        let job = Arc::new(Job {
+            work: Work::Tasks {
+                count: 1,
+                task: Arc::new(|_| {}),
+            },
+            next: Cursor(AtomicUsize::new(0)),
+            output: Vec::new(),
+            panic: Mutex::new(None),
+        });
+        let shared = Arc::new(Shared {
+            epoch: AtomicUsize::new(1),
+            pending: AtomicUsize::new(1),
+            stop: AtomicBool::new(false),
+            slots: vec![Mutex::new(Some((2, job)))],
+            sleepers: AtomicUsize::new(0),
+            sleep: Mutex::new(()),
+            wake: Condvar::new(),
+        });
+        let worker = thread::spawn({
+            let shared = shared.clone();
+            move || shared.work(1)
+        });
+        // Parking proves the worker went idle. A second claim would wrap
+        // `pending` and keep it from ever parking.
+        let start = Instant::now();
+        while shared.sleepers.load(Ordering::SeqCst) == 0 && start.elapsed().as_secs() < 5 {
+            thread::yield_now();
+        }
+        let pending = shared.pending.load(Ordering::SeqCst);
+        shared.stop.store(true, Ordering::SeqCst);
+        shared.notify();
+        worker.join().unwrap();
+        assert_eq!(pending, 0);
+    }
 }
