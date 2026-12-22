@@ -7,7 +7,6 @@
 mod avx2;
 
 /// The dot product of the common prefix of `a` and `b`.
-#[inline]
 pub fn dot(a: &[f32], b: &[f32]) -> f32 {
     #[cfg(target_arch = "x86_64")]
     return avx2::dot().unwrap_or(dot_lanes)(a, b);
@@ -16,7 +15,6 @@ pub fn dot(a: &[f32], b: &[f32]) -> f32 {
 }
 
 /// Add `factor * x` to `out`, element by element.
-#[inline]
 pub fn add_scaled(out: &mut [f32], factor: f32, x: &[f32]) {
     #[cfg(target_arch = "x86_64")]
     return avx2::add_scaled().unwrap_or(add_scaled_lanes)(out, factor, x);
@@ -26,7 +24,6 @@ pub fn add_scaled(out: &mut [f32], factor: f32, x: &[f32]) {
 
 /// Set `out` to the sum of the rows of `rows`, each times its weight. Rows
 /// start every `stride` elements and only their first `out.len()` count.
-#[inline]
 pub fn weighted_sum(out: &mut [f32], weights: &[f32], rows: &[f32], stride: usize) {
     #[cfg(target_arch = "x86_64")]
     return avx2::weighted_sum().unwrap_or(weighted_sum_lanes)(out, weights, rows, stride);
