@@ -4,9 +4,10 @@ use super::grouped_norm;
 use super::settings::{self, Settings};
 use crate::Result;
 use crate::decoder::config::Config;
-use crate::decoder::math::{dot, sigmoid, silu};
+use crate::decoder::math::{sigmoid, silu};
 use crate::weights::source::Source;
 use crate::weights::{Projection, Runtime, Weights, apply_shared};
+use libellula_cpu::dot;
 
 pub(super) struct Ngram<'a> {
     /// Read by row: the table is large and each token uses a few rows.

@@ -5,7 +5,6 @@ mod ffn;
 mod norm;
 mod rope;
 
-pub(crate) use attention::dot;
 pub use attention::{KvCache, attend_batch};
 pub use ffn::{gelu_glu, route, route_sigmoid, swiglu};
 pub(crate) use ffn::{sigmoid, silu};

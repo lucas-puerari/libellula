@@ -3,9 +3,10 @@
 use super::conv::CausalConv;
 use super::settings;
 use crate::Result;
-use crate::decoder::math::{dot, rms_norm_heads, sigmoid, silu};
+use crate::decoder::math::{rms_norm_heads, sigmoid, silu};
 use crate::weights::source::Source;
 use crate::weights::{Projection, Runtime, Weights};
+use libellula_cpu::{add_scaled, dot};
 use std::sync::{Arc, Mutex};
 
 pub(super) struct Linear<'a> {
@@ -148,9 +149,7 @@ fn update_head(head: &mut Head, query: &[f32], key: &[f32], value: &[f32], decay
     for (row, v) in head.matrix.chunks_exact_mut(key.len()).zip(value) {
         row.iter_mut().for_each(|m| *m *= decay);
         let delta = (v - dot(row, key)) * rate;
-        for (m, k) in row.iter_mut().zip(key) {
-            *m = delta.mul_add(*k, *m);
-        }
+        add_scaled(row, delta, key);
         head.output.push(dot(row, query) * scale);
     }
 }

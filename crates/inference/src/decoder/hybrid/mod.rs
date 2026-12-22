@@ -13,9 +13,10 @@ pub(crate) mod settings;
 use crate::Result;
 use crate::decoder::config::Config;
 use crate::decoder::layer::{Ffn, attention, gated_ffn};
-use crate::decoder::math::{KvCache, dot, rms_norm, rms_norm_heads, rotate, sigmoid, silu, swiglu};
+use crate::decoder::math::{KvCache, rms_norm, rms_norm_heads, rotate, sigmoid, silu, swiglu};
 use crate::weights::source::Source;
 use crate::weights::{Projection, Runtime, Weights, apply_shared};
+use libellula_cpu::{add_scaled, dot};
 use linear::Linear;
 use ngram::Ngram;
 use settings::Settings;
@@ -243,9 +244,7 @@ fn grouped_norm(x: &[f32], weight: &[f32], dim: usize, eps: f32) -> Vec<f32> {
 fn add_streams(x: &mut [Vec<f32>], output: &[Vec<f32>], scatter: &[Vec<f32>]) {
     for ((row, output), weights) in x.iter_mut().zip(output).zip(scatter) {
         for (stream, weight) in row.chunks_exact_mut(output.len()).zip(weights) {
-            for (v, o) in stream.iter_mut().zip(output) {
-                *v = weight.mul_add(*o, *v);
-            }
+            add_scaled(stream, *weight, output);
         }
     }
 }

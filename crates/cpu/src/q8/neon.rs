@@ -1,6 +1,6 @@
 //! Arm NEON dot-product kernels for Q4_K and Q6_K rows against Q8_K
-//! activations. This module and `i8mm` are the only ones in the workspace
-//! that may use `unsafe`. Here it is needed for two reasons:
+//! activations. Only this module, `i8mm` and the two `avx2` modules in the
+//! workspace may use `unsafe`. Here it is needed for two reasons:
 //!
 //! - Vector loads take raw pointers. Every load reads 16 bytes from a
 //!   `&[u8; 16]` or `&[i8; 16]` reference, so it is always in bounds.
@@ -14,7 +14,7 @@
 //! floating-point step happens in the same order.
 #![expect(unsafe_code)]
 
-use super::{Kernels, Q8};
+use super::{Kernels, Q8, factors};
 use crate::quant::half;
 use std::arch::aarch64::{
     int8x16_t, int16x8_t, int32x4_t, uint8x8_t, uint8x16_t, vaddvq_s32, vandq_u8, vdotq_s32,
@@ -22,25 +22,6 @@ use std::arch::aarch64::{
     vmlaq_n_s32, vmovl_u8, vmull_s16, vorrq_u8, vreinterpretq_s8_u8, vreinterpretq_s16_u16,
     vshlq_n_u8, vshrq_n_u8, vsubq_s8,
 };
-
-/// Decode the twelve packed 6-bit Q4_K scales and minimums of a superblock.
-/// Equivalent to `quant::q4_k_factors` for each of the eight groups.
-pub(super) fn factors(packed: &[u8; 12]) -> ([u8; 8], [u8; 8]) {
-    let word = |i: usize| u32::from_le_bytes(packed[i * 4..i * 4 + 4].try_into().unwrap());
-    let (a, b, c) = (word(0), word(1), word(2));
-    let low = 0x3f3f_3f3f;
-    let nibble = 0x0f0f_0f0f;
-    let top = 0x0303_0303;
-    let scales_high = (c & nibble) | (((a >> 6) & top) << 4);
-    let mins_high = ((c >> 4) & nibble) | (((b >> 6) & top) << 4);
-    let mut scales = [0; 8];
-    let mut mins = [0; 8];
-    scales[..4].copy_from_slice(&(a & low).to_le_bytes());
-    scales[4..].copy_from_slice(&scales_high.to_le_bytes());
-    mins[..4].copy_from_slice(&(b & low).to_le_bytes());
-    mins[4..].copy_from_slice(&mins_high.to_le_bytes());
-    (scales, mins)
-}
 
 #[inline]
 #[target_feature(enable = "neon")]

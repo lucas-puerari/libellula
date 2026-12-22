@@ -1,30 +1,9 @@
 //! Causal attention over the KV cache, split into key chunks whose partial
 //! softmax results merge in key order.
 
-use libellula_cpu::CpuPool;
+use libellula_cpu::{CpuPool, dot, weighted_sum};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-
-/// Sixteen independent lanes keep the products vectorized. A fixed
-/// pairwise tree then combines the lanes in four vector steps.
-pub(crate) fn dot(a: &[f32], b: &[f32]) -> f32 {
-    let mut lanes = [0.0_f32; 16];
-    let (x, y) = (a.as_chunks::<16>(), b.as_chunks::<16>());
-    for (u, v) in x.0.iter().zip(y.0) {
-        for i in 0..16 {
-            lanes[i] = u[i].mul_add(v[i], lanes[i]);
-        }
-    }
-    let mut width = 8;
-    while width > 0 {
-        for i in 0..width {
-            lanes[i] += lanes[i + width];
-        }
-        width /= 2;
-    }
-    let tail: f32 = x.1.iter().zip(y.1).map(|(u, v)| u * v).sum();
-    lanes[0] + tail
-}
 
 /// Keys per attention partial. Chunking depends only on the sequence
 /// length, so results do not depend on the number of threads.
@@ -55,19 +34,9 @@ pub(crate) fn attend_partial(
     let count = to - from;
     let group = queries.len() / head_dim;
     let mut scores = vec![0.0; group * count];
-    fn rows(
-        data: &[f32],
-        width: usize,
-        (from, to): (usize, usize),
-        start: usize,
-        head_dim: usize,
-    ) -> impl Iterator<Item = (usize, &[f32])> {
-        data[from * width..to * width]
-            .chunks_exact(width)
-            .map(move |row| &row[start..start + head_dim])
-            .enumerate()
-    }
-    for (t, key) in rows(keys, width, (from, to), start, head_dim) {
+    let rows = keys[from * width..to * width].chunks_exact(width);
+    for (t, row) in rows.enumerate() {
+        let key = &row[start..start + head_dim];
         for (g, query) in queries.chunks_exact(head_dim).enumerate() {
             scores[g * count + t] = dot(query, key) * scale;
         }
@@ -84,27 +53,13 @@ pub(crate) fn attend_partial(
         }
         partial[0] = max;
         partial[1] = total;
-        partial[2..].fill(0.0);
     }
-    // Accumulate 32 channels at a time so the running sums stay in registers.
+    let rows = &values[from * width + start..];
     for (weights, partial) in scores
         .chunks_exact(count)
         .zip(out.chunks_exact_mut(partial_len(head_dim)))
     {
-        for (piece, sums) in partial[2..].chunks_mut(32).enumerate() {
-            let mut local = [0.0_f32; 32];
-            let offset = start + piece * 32;
-            for (&weight, (_, value)) in
-                weights
-                    .iter()
-                    .zip(rows(values, width, (from, to), offset, sums.len()))
-            {
-                for (acc, &x) in local.iter_mut().zip(value) {
-                    *acc = weight.mul_add(x, *acc);
-                }
-            }
-            sums.copy_from_slice(&local[..sums.len()]);
-        }
+        weighted_sum(&mut partial[2..], weights, rows, width);
     }
 }
 

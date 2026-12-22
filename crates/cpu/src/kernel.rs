@@ -16,7 +16,8 @@ fn f32_dot(row: &[u8], input: &[f32]) -> f32 {
 /// CPU kernel selection for packed matrices.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Kernel {
-    /// Use a vectorizable reduction where available.
+    /// Use a vectorizable reduction where available, and for Q8_K
+    /// activations the best instructions this CPU has.
     #[default]
     Auto,
     /// Preserve the reference accumulation order for comparisons.

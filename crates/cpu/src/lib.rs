@@ -1,5 +1,6 @@
 //! CPU execution over sequential little-endian weight streams.
 
+mod fused;
 mod kernel;
 mod matvec;
 mod pool;
@@ -8,6 +9,7 @@ mod quant;
 mod scheduler;
 mod stream;
 
+pub use fused::{add_scaled, dot, weighted_sum};
 pub use kernel::{Kernel, decode_row, f16_to_f32};
 pub use matvec::{
     matvec, matvec_affine4, matvec_affine4_with_kernel, matvec_profiled, matvec_with_kernel,

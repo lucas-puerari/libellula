@@ -229,6 +229,10 @@ fn optimized_and_portable_q8_kernels_agree_bit_for_bit() {
         assert!(std::arch::is_aarch64_feature_detected!("dotprod"));
         assert!(std::arch::is_aarch64_feature_detected!("i8mm"));
     }
+    #[cfg(target_arch = "x86_64")]
+    if std::env::var_os("LIBELLULA_REQUIRE_AVX2").is_some() {
+        assert!(is_x86_feature_detected!("avx2"));
+    }
     let mut auto = CpuPool::with_kernel(3, true, Kernel::Auto).unwrap();
     let mut dot = CpuPool::with_kernel(4, true, Kernel::DotProduct).unwrap();
     let mut scalar = CpuPool::with_kernel(2, true, Kernel::Scalar).unwrap();

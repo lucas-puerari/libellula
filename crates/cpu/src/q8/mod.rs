@@ -1,4 +1,6 @@
 //! GGML Q8_K activations. Quantize once and reuse across all weight rows.
+#[cfg(target_arch = "x86_64")]
+mod avx2;
 #[cfg(target_arch = "aarch64")]
 mod i8mm;
 #[cfg(target_arch = "aarch64")]
@@ -7,6 +9,9 @@ mod neon;
 use crate::Kernel;
 use crate::quant::{half, q4_k_factors};
 
+/// Activations to one block per 256 values.
+#[cfg(target_arch = "x86_64")]
+type Encode = fn(&[f32]) -> Vec<Q8>;
 /// One row against one position.
 pub(crate) type Dot = fn(&[u8], &[Q8]) -> f32;
 /// One row against every prompt position, unpacking the weights once.
@@ -24,8 +29,8 @@ pub(crate) struct Kernels {
 }
 
 /// Q4_K kernels if `q4_k`, else Q6_K. `Auto` and `DotProduct` select Arm
-/// dot products when the CPU has them, and `Auto` also SMMLA row pairs
-/// when it has i8mm. Every choice gives identical results.
+/// dot products or x86 AVX2 when the CPU has them, and `Auto` also SMMLA
+/// row pairs when it has i8mm. Every choice gives identical results.
 pub(crate) fn kernels(q4_k: bool, kernel: Kernel) -> Kernels {
     #[cfg(target_arch = "aarch64")]
     if kernel != Kernel::Scalar
@@ -37,6 +42,12 @@ pub(crate) fn kernels(q4_k: bool, kernel: Kernel) -> Kernels {
             arm.pairs = i8mm::pairs(q4_k).unwrap_or(arm.pairs);
         }
         return arm;
+    }
+    #[cfg(target_arch = "x86_64")]
+    if kernel != Kernel::Scalar
+        && let Some(x86) = avx2::kernels(q4_k)
+    {
+        return x86;
     }
     let _ = kernel;
     if q4_k {
@@ -61,8 +72,36 @@ pub(crate) struct Q8 {
     pub(super) sums: [i16; 8],
 }
 
+/// Decode the twelve packed 6-bit Q4_K scales and minimums of a superblock.
+/// Equivalent to `quant::q4_k_factors` for each of the eight groups.
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+fn factors(packed: &[u8; 12]) -> ([u8; 8], [u8; 8]) {
+    let word = |i: usize| u32::from_le_bytes(packed[i * 4..i * 4 + 4].try_into().unwrap());
+    let (a, b, c) = (word(0), word(1), word(2));
+    let low = 0x3f3f_3f3f;
+    let nibble = 0x0f0f_0f0f;
+    let top = 0x0303_0303;
+    let scales_high = (c & nibble) | (((a >> 6) & top) << 4);
+    let mins_high = ((c >> 4) & nibble) | (((b >> 6) & top) << 4);
+    let mut scales = [0; 8];
+    let mut mins = [0; 8];
+    scales[..4].copy_from_slice(&(a & low).to_le_bytes());
+    scales[4..].copy_from_slice(&scales_high.to_le_bytes());
+    mins[..4].copy_from_slice(&(b & low).to_le_bytes());
+    mins[4..].copy_from_slice(&mins_high.to_le_bytes());
+    (scales, mins)
+}
+
 /// The caller checks that the column count is a multiple of 256.
 pub(crate) fn encode(input: &[f32]) -> Vec<Q8> {
+    #[cfg(target_arch = "x86_64")]
+    return avx2::encode().unwrap_or(encode_blocks)(input);
+    #[cfg(not(target_arch = "x86_64"))]
+    encode_blocks(input)
+}
+
+#[inline(always)]
+fn encode_blocks(input: &[f32]) -> Vec<Q8> {
     let mut blocks = Vec::with_capacity(input.len() / 256);
     for values in input.as_chunks::<256>().0 {
         // GGML keeps the sign of the first largest magnitude and maps it
