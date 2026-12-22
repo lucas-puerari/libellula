@@ -42,7 +42,7 @@ Each projection is a contiguous byte range of the file. Split GGUF files, sharde
 | `lfu` | Evict the least frequently used matrices, oldest first on ties. |
 | `adaptive` | Admit a matrix only if it was used more often than every matrix it would evict, over the last 4,096 accesses. |
 
-A matrix the cache rejects is streamed in row blocks through its own I/O scheduler. Sequential reads are the default. `--prefetch` reads the next block while the current one is computed, and `--adaptive` chooses between the two from measured timings. Prefetch only helped large projections at mid-size budgets in our tests, so it is off by default.
+A matrix the cache rejects is streamed in row blocks through its own I/O scheduler. The experts of a layer are an exception: those not cached, rejected ones included, are read concurrently into temporary buffers when they all fit in the budget left for streaming. In decode, the experts already in memory are computed during those reads. Sequential reads are the default. `--prefetch` reads the next block while the current one is computed, and `--adaptive` chooses between the two from measured timings. Prefetch only helped large projections at mid-size budgets in our tests, so it is off by default.
 
 ## Execution
 
@@ -89,7 +89,7 @@ Tests do not depend on any published model: they build the models they read in c
 
 - One prompt at a time, greedy decoding only, no chat templates, no server.
 - Dense: a budget below the model size rereads the uncached weights for every token, so decode is bound by storage speed.
-- Mixture of experts: only Gemma 4, GLM-4.5, Qwen3 MoE and Qwen4 routing. Qwen4 requests are limited to the length where its sparse attention keeps every position. ONNX gate and up experts are interleaved in the file, so reading one also reads the other's rows, which the read of the other then usually finds in the page cache. Expert reads do not yet overlap with compute.
+- Mixture of experts: only Gemma 4, GLM-4.5, Qwen3 MoE and Qwen4 routing. Qwen4 requests are limited to the length where its sparse attention keeps every position. ONNX gate and up experts are interleaved in the file, so reading one also reads the other's rows, which the read of the other then usually finds in the page cache.
 - The IQ quantizations are not supported.
 - Safetensors and ONNX: no rope scaling, and F16, BF16 and affine weights always use F32 activations. With several end tokens, generation stops only at the first.
 - The Metal backend has not been verified on a GPU. CUDA is not implemented.

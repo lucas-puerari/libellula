@@ -164,3 +164,43 @@ fn fused_resident_projections_match_streamed_pool_execution() {
         }
     }
 }
+
+#[test]
+fn experts_give_the_same_logits_whether_cached_read_ahead_or_streamed() {
+    for case in ["qwen3moe:valid", "glm4moe:valid"] {
+        let file = model(case);
+        let run = |memory, cache_bytes, cache_policy| {
+            let options = Options {
+                memory,
+                cache_bytes,
+                cache_policy,
+                execution: Execution::Pool,
+                prefill_batch: 2,
+                ..OPTIONS
+            };
+            generate(file.path(), Prompt::Ids(&[1, 0, 1]), 4, options)
+        };
+        let ahead = run(1 << 20, 0, CachePolicy::Lru).unwrap();
+        // The smallest budget that runs has no room for a layer's experts.
+        let reserved = (1 << 20) - ahead.block_budget;
+        let streamed = (1..).find_map(|extra| run(reserved + extra, 0, CachePolicy::Lru).ok());
+        let streamed = streamed.unwrap();
+        assert!(streamed.block_budget < ahead.block_budget);
+        let reads = |s: &libellula_inference::Stats| {
+            (
+                s.bytes_read + s.cache_bytes_saved,
+                s.cache_hits + s.cache_misses,
+            )
+        };
+        assert_eq!(streamed.stats.cache_hits, 0);
+        for cache_bytes in [0, 64, 256, 1 << 19] {
+            for policy in [CachePolicy::Lru, CachePolicy::Lfu, CachePolicy::Adaptive] {
+                let result = run(1 << 20, cache_bytes, policy).unwrap();
+                assert_eq!(result.ids, streamed.ids, "{case} {cache_bytes} {policy:?}");
+                assert_eq!(result.logits, streamed.logits);
+                assert_eq!(reads(&result.stats), reads(&streamed.stats));
+                assert!(result.stats.cache_used <= cache_bytes);
+            }
+        }
+    }
+}

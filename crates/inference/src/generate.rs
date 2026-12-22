@@ -11,6 +11,7 @@ use libellula_cpu::CpuPool;
 use libellula_gguf::{ModelMetadata, Tensor};
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Instant;
 
 fn encode(
@@ -149,8 +150,9 @@ fn budget(
     let extra = (batch as u128 - 1) * (4 * d + 2 * q + gate + 2 * kv + 2 * hidden + 2 * max_width);
     // Expert layers also hold the routed output, each expert's copied
     // inputs, its gate, up and down results and router logits per position.
+    // In decode the results of all experts in use are kept until summed.
     let experts = if c.experts > 0 {
-        batch as u128 * (3 * d + 2 * hidden + c.experts as u128)
+        batch as u128 * (3 * d + 2 * hidden + c.experts as u128) + c.experts_used as u128 * d
     } else {
         0
     };
@@ -269,9 +271,10 @@ pub(crate) fn generate_inner(
     let mut output = weights.projection(output_name, c.dim, vocab)?;
     let mut decoder = Decoder::load(&weights, &source, &c, capacity)?;
     let mut runtime = Runtime {
-        source,
+        source: Arc::new(source),
         cache,
         threads: options.threads,
+        block_bytes: block_budget,
         pool: pool
             .map(|q8| CpuPool::new(options.threads, q8))
             .transpose()?,

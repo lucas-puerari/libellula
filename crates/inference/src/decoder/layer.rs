@@ -265,8 +265,10 @@ impl<'a> Layer<'a> {
 }
 
 /// The weighted sum of the experts each position is routed to. Positions
-/// are grouped by expert so each selected expert runs once per chunk, in
-/// index order, after all of them are loaded concurrently.
+/// are grouped by expert so each selected expert runs once per chunk. Those
+/// that are not resident are loaded concurrently. With a single position, as
+/// in decode, the resident experts run meanwhile. The sum is always in index
+/// order, so the output does not depend on what was resident.
 pub(crate) fn mixture(
     runtime: &mut Runtime,
     routes: &[Vec<(usize, f32)>],
@@ -286,20 +288,39 @@ pub(crate) fn mixture(
         .filter(|(_, route)| !route.is_empty())
         .flat_map(|(projections, _)| projections.iter().map(Projection::span))
         .collect();
-    weights::admit(runtime, &spans)?;
+    let mut early = vec![None; experts.len()];
+    let run_resident = |runtime: &mut Runtime| {
+        // A chunk would keep the results of every expert at every position.
+        if norm.len() > 1 {
+            return Ok(());
+        }
+        for ((projections, route), result) in experts.iter_mut().zip(&positions).zip(&mut early) {
+            if !route.is_empty() && projections.iter().all(|p| p.is_resident(runtime)) {
+                *result = Some(gated_ffn(runtime, projections, norm, activation)?);
+            }
+        }
+        Ok(())
+    };
+    weights::admit_while(runtime, &spans, run_resident)?;
     let mut output = vec![vec![0.0; norm[0].len()]; norm.len()];
-    for (projections, route) in experts.iter_mut().zip(&positions) {
+    for ((projections, route), early) in experts.iter_mut().zip(&positions).zip(early) {
         if route.is_empty() {
             continue;
         }
-        let inputs: Vec<_> = route.iter().map(|&(p, _)| norm[p].clone()).collect();
-        let results = gated_ffn(runtime, projections, &inputs, activation)?;
+        let results = match early {
+            Some(results) => results,
+            None => {
+                let inputs: Vec<_> = route.iter().map(|&(p, _)| norm[p].clone()).collect();
+                gated_ffn(runtime, projections, &inputs, activation)?
+            }
+        };
         for (&(position, weight), result) in route.iter().zip(results) {
             for (o, r) in output[position].iter_mut().zip(result) {
                 *o += weight * r;
             }
         }
     }
+    runtime.cache.release();
     Ok(output)
 }
 

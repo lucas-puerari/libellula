@@ -6,6 +6,7 @@ pub use super::source::ReadAt;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, Read};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// Mixture-of-experts models cache every expert matrix separately.
 const MAX_ENTRIES: usize = 1 << 17;
@@ -61,6 +62,53 @@ impl History {
     }
 }
 
+/// Matrices to read and their buffers: those the policy admitted, then guests.
+#[derive(Debug)]
+pub(crate) struct Admission {
+    chosen: Vec<(u64, usize)>,
+    admitted: usize,
+    buffers: Vec<Vec<u8>>,
+}
+
+impl Admission {
+    /// Read every matrix concurrently, with positional reads, while `work`
+    /// runs on this thread. Returns how long the reads took, and the work's
+    /// result. Without matrices to read it starts no threads.
+    pub(crate) fn read_while<T>(
+        &mut self,
+        file: &impl ReadAt,
+        threads: usize,
+        work: impl FnOnce() -> T,
+    ) -> (io::Result<Duration>, T) {
+        let mut pieces = Vec::new();
+        for (&(offset, _), data) in self.chosen.iter().zip(&mut self.buffers) {
+            for (i, piece) in data.chunks_mut(PRELOAD_CHUNK).enumerate() {
+                pieces.push((offset + (i * PRELOAD_CHUNK) as u64, piece));
+            }
+        }
+        let readers = threads.max(1).min(pieces.len());
+        let queue = Mutex::new(pieces.into_iter());
+        let next = || queue.lock().unwrap().next();
+        let start = Instant::now();
+        std::thread::scope(|scope| {
+            let read = || {
+                while let Some((offset, piece)) = next() {
+                    file.read_at(piece, offset)?;
+                }
+                Ok::<_, io::Error>(start.elapsed())
+            };
+            let workers: Vec<_> = (0..readers).map(|_| scope.spawn(read)).collect();
+            let result = work();
+            let last = workers
+                .into_iter()
+                .try_fold(Duration::ZERO, |last, worker| {
+                    Ok(last.max(worker.join().unwrap()?))
+                });
+            (last, result)
+        })
+    }
+}
+
 /// A buffer of `size` bytes to overwrite: an evicted matrix of the same size,
 /// whose pages are already mapped, or new zeroed memory. The system maps new
 /// pages on first write, so the threads that read into them share that cost.
@@ -85,6 +133,9 @@ pub struct WeightCache {
     /// next get or insert consumes the mark instead of counting again, and
     /// a rejected matrix streams without a second admission attempt.
     decided: HashSet<u64>,
+    /// Rejected matrices read for the work at hand, outside the budget. The
+    /// caller pays for them and drops them with `release`.
+    guests: HashMap<u64, Arc<Vec<u8>>>,
 }
 
 impl WeightCache {
@@ -97,6 +148,7 @@ impl WeightCache {
             clock: 0,
             history: History::default(),
             decided: HashSet::new(),
+            guests: HashMap::new(),
         }
     }
 
@@ -110,15 +162,23 @@ impl WeightCache {
         self.get_shared(key).map(|(data, _)| data.as_slice())
     }
 
-    /// Report residency without counting an access.
+    /// Report whether the matrix is in memory, without counting an access.
     pub fn contains(&self, key: u64) -> bool {
-        self.entries.contains_key(&key)
+        self.entries.contains_key(&key) || self.guests.contains_key(&key)
+    }
+
+    /// Drop the matrices read outside the budget.
+    pub(crate) fn release(&mut self) {
+        self.guests.clear();
     }
 
     /// Drop any cloned handles before the next admission so the payload
     /// budget also covers all outstanding work in the compute pool. The flag
     /// marks the first use of a preloaded entry, whose read preload counted.
     pub(crate) fn get_shared(&mut self, key: u64) -> Option<(&Arc<Vec<u8>>, bool)> {
+        if let Some(data) = self.guests.get(&key) {
+            return Some((data, true));
+        }
         let entry = self.entries.get_mut(&key)?;
         if !self.decided.remove(&key) && self.policy == CachePolicy::Adaptive {
             self.history.record(key);
@@ -216,16 +276,28 @@ impl WeightCache {
         spans: &[(u64, usize)],
         threads: usize,
     ) -> io::Result<(usize, u64)> {
+        let mut admission = self.plan(spans, 0);
+        admission.read_while(file, threads, || ()).0?;
+        Ok(self.publish(admission))
+    }
+
+    /// The first step of `admit`: decide, and evict to make room. Until
+    /// `publish`, insert nothing else: the room is not reserved. If all the
+    /// matrices the policy rejects fit in `room` bytes, they are read too, as
+    /// guests until `release`. Otherwise all of them stay on disk.
+    pub(crate) fn plan(&mut self, spans: &[(u64, usize)], room: usize) -> Admission {
         self.decided.clear();
         let mut chosen: Vec<(u64, usize)> = Vec::new();
         let mut seen = HashSet::new();
         let mut reserved = 0;
         let mut spare = Vec::new();
+        let mut rejected = Vec::new();
         for &(key, size) in spans {
             if self.entries.contains_key(&key) || !seen.insert(key) {
                 continue;
             }
             if size == 0 || size > self.budget || size > isize::MAX as usize {
+                rejected.push((key, size));
                 continue;
             }
             // Chosen matrices are not entries yet, so they are never victims.
@@ -238,55 +310,41 @@ impl WeightCache {
                 self.used += size;
                 reserved += size;
                 chosen.push((key, size));
+            } else {
+                rejected.push((key, size));
             }
         }
         self.used -= reserved;
-        self.publish(file, &chosen, spare, threads)
-    }
-
-    /// Read every span concurrently, into the `spare` buffers where they
-    /// fit, then insert all of them as entries whose first access is not yet
-    /// counted.
-    fn publish(
-        &mut self,
-        file: &impl ReadAt,
-        chosen: &[(u64, usize)],
-        mut spare: Vec<Vec<u8>>,
-        threads: usize,
-    ) -> io::Result<(usize, u64)> {
-        // Usual once the experts in use are resident. Starts no threads.
-        if chosen.is_empty() {
-            return Ok((0, 0));
+        let admitted = chosen.len();
+        let total = rejected
+            .iter()
+            .try_fold(0_usize, |sum, &(_, size)| sum.checked_add(size));
+        if total.is_some_and(|total| total <= room) {
+            chosen.extend(rejected);
         }
         let sizes = chosen.iter().map(|&(_, size)| size);
-        let mut buffers: Vec<_> = sizes.map(|size| buffer(size, &mut spare)).collect();
-        drop(spare);
-        let mut pieces = Vec::new();
-        for (&(offset, _), data) in chosen.iter().zip(&mut buffers) {
-            for (i, piece) in data.chunks_mut(PRELOAD_CHUNK).enumerate() {
-                pieces.push((offset + (i * PRELOAD_CHUNK) as u64, piece));
-            }
+        let buffers = sizes.map(|size| buffer(size, &mut spare)).collect();
+        Admission {
+            chosen,
+            admitted,
+            buffers,
         }
-        let pieces_len = pieces.len();
-        let queue = Mutex::new(pieces.into_iter());
-        let next = || queue.lock().unwrap().next();
-        std::thread::scope(|scope| {
-            let workers: Vec<_> = (0..threads.clamp(1, pieces_len))
-                .map(|_| {
-                    scope.spawn(|| {
-                        while let Some((offset, piece)) = next() {
-                            file.read_at(piece, offset)?;
-                        }
-                        Ok::<_, io::Error>(())
-                    })
-                })
-                .collect();
-            workers
-                .into_iter()
-                .try_for_each(|worker| worker.join().unwrap())
-        })?;
+    }
+
+    /// The last step of `admit`: insert what was read, as entries whose first
+    /// access is not yet counted. Returns their count and bytes.
+    pub(crate) fn publish(&mut self, admission: Admission) -> (usize, u64) {
+        let Admission {
+            chosen,
+            admitted,
+            buffers,
+        } = admission;
         let bytes = chosen.iter().map(|&(_, size)| size as u64).sum();
-        for (&(key, size), data) in chosen.iter().zip(buffers) {
+        for (i, (&(key, size), data)) in chosen.iter().zip(buffers).enumerate() {
+            if i >= admitted {
+                self.guests.insert(key, Arc::new(data));
+                continue;
+            }
             self.clock = self.clock.saturating_add(1);
             self.used += size;
             self.entries.insert(
@@ -298,7 +356,7 @@ impl WeightCache {
                 },
             );
         }
-        Ok((chosen.len(), bytes))
+        (chosen.len(), bytes)
     }
 
     /// Evict what the policy allows until `size` bytes fit, or evict nothing

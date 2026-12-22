@@ -12,6 +12,7 @@ use libellula_gguf::{Dtype, Tensor};
 use source::{ReadAt, Source};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 use std::time::Instant;
 
 /// File offset and size of each expert's matrix in a 3D expert tensor.
@@ -24,9 +25,12 @@ pub(crate) fn expert_spans(tensor: &Tensor, count: usize) -> impl Iterator<Item 
 /// Per-generation state. Offsets are unique within the validated index.
 /// The source and its cache never outlive one another.
 pub(crate) struct Runtime {
-    pub source: Source,
+    /// Shared with the threads that read experts during compute.
+    pub source: Arc<Source>,
     pub cache: WeightCache,
     pub threads: usize,
+    /// Budget for weights that are not cached.
+    pub block_bytes: usize,
     pub pool: Option<CpuPool>,
     pub stats: Stats,
 }
@@ -194,19 +198,33 @@ pub(crate) fn apply_shared(
     Ok(y)
 }
 
-/// Load matrices about to be used concurrently, as a cache miss each.
-/// Matrices the cache policy rejects are streamed later as usual.
-pub(crate) fn admit(runtime: &mut Runtime, spans: &[(u64, usize)]) -> Result<()> {
+/// Load matrices about to be used concurrently, as a cache miss each, while
+/// `work` runs. The work may only use resident matrices. Matrices the cache
+/// policy rejects are read too if the streaming budget holds all of them, so
+/// call `release` on the cache before anything streams. Otherwise they are
+/// streamed later as usual.
+pub(crate) fn admit_while(
+    runtime: &mut Runtime,
+    spans: &[(u64, usize)],
+    work: impl FnOnce(&mut Runtime) -> Result<()>,
+) -> Result<()> {
     let start = Instant::now();
-    let (count, bytes) = runtime
-        .cache
-        .admit(&runtime.source, spans, runtime.threads)?;
-    let elapsed = start.elapsed();
+    let mut admission = runtime.cache.plan(spans, runtime.block_bytes);
+    let (source, threads) = (runtime.source.clone(), runtime.threads);
+    let planned = start.elapsed();
+    let (read, worked) = admission.read_while(&*source, threads, || {
+        let start = Instant::now();
+        work(runtime).map(|()| start.elapsed())
+    });
+    let (read, worked) = (read?, worked?);
+    let (count, bytes) = runtime.cache.publish(admission);
+    let overlap = read.min(worked);
     let stats = &mut runtime.stats;
     stats.cache_misses += count;
     stats.bytes_read += bytes;
-    stats.read += elapsed;
-    stats.projection += elapsed;
+    stats.read += planned + read;
+    stats.overlap += overlap;
+    stats.projection += planned + read - overlap;
     Ok(())
 }
 
@@ -219,6 +237,10 @@ impl Projection<'_> {
     /// File offset and size of the encoded matrix.
     pub fn span(&self) -> (u64, usize) {
         (self.tensor.offset, self.tensor.bytes as usize)
+    }
+
+    pub fn is_resident(&self, runtime: &Runtime) -> bool {
+        runtime.cache.contains(self.tensor.offset)
     }
 
     pub fn apply(&mut self, runtime: &mut Runtime, x: &[Vec<f32>]) -> Result<Vec<Vec<f32>>> {
