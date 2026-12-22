@@ -1,53 +1,41 @@
 # Benchmarks
 
-Eight models on a laptop with 24 GB of RAM. The numbers describe these files on this machine: they are not a ranking of models or engines.
+What to expect from Libellula on a laptop with 24 GB of RAM. Mixture-of-experts and dense models use memory in different ways, so each kind has its own part. The numbers describe these files on this machine: they are not a ranking of models or engines.
 
-## Results
+- [Mixture-of-experts models](#mixture-of-experts-models)
+- [Dense models](#dense-models)
+- [Reproduce](#reproduce)
+
+## Mixture-of-experts models
+
+Each token uses a few experts, so a model can be much larger than RAM and still be usable.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/overview-dark.svg">
-  <img src="benchmarks/overview-light.svg" alt="File size and decode speed of eight models with an 8 GiB memory budget; the table below has the values" width="820">
+  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/moe-dark.svg">
+  <img src="benchmarks/moe-light.svg" alt="File size and decode speed of four mixture-of-experts models with an 8 GiB memory budget; the table below has the values" width="820">
 </picture>
-
-- **A model does not have to fit in RAM.** GLM-4.5-Air, a 68 GiB file, runs with a peak of 7.3 GiB.
-- **Mixture of experts is what makes large models usable.** At a similar file size it is about 30 to 45 times faster than a dense model: a token uses a few experts instead of every weight.
-- **A dense model larger than its budget is slow.** Every token reads again the weights that are not cached.
 
 <details>
 <summary>Exact values</summary>
 
-| Model | Kind | File | First token | Decode | Peak RSS |
-|---|---|---|---|---|---|
-| Gemma 4 26B A4B Q4_K_M | mixture of experts | 15.8 GiB | 3.8 s | 6.89 tokens/s | 7.0 GiB |
-| Qwen3 30B A3B Q4_K_M | mixture of experts | 17.3 GiB | 2.6 s | 12.4 tokens/s | 7.0 GiB |
-| Qwen4 35B A3B Q6_K | mixture of experts | 49.7 GiB | 4.0 s | 6.49 tokens/s | 6.9 GiB |
-| GLM-4.5-Air Q4_K_M | mixture of experts | 68.0 GiB | 15.8 s | 0.70 tokens/s | 7.3 GiB |
-| Ministral 3 3B Instruct Q4_K_M | dense | 2.0 GiB | 0.3 s | 73.8 tokens/s | 2.1 GiB |
-| Gemma 4 31B Q4_K_M | dense | 17.1 GiB | 8.6 s | 0.24 tokens/s | 7.9 GiB |
-| Qwen3 32B Q4_K_M | dense | 18.4 GiB | 7.9 s | 0.28 tokens/s | 7.3 GiB |
-| Muse Glimmer 1.5 30B BF16 | dense | 51.9 GiB | 50.9 s | 0.061 tokens/s | 6.4 GiB |
+| Model | File | First token | Decode | Peak RSS |
+|---|---|---|---|---|
+| Gemma 4 26B A4B Q4_K_M | 15.8 GiB | 3.8 s | 6.89 tokens/s | 7.0 GiB |
+| Qwen3 30B A3B Q4_K_M | 17.3 GiB | 2.6 s | 12.4 tokens/s | 7.0 GiB |
+| Qwen4 35B A3B Q6_K | 49.7 GiB | 4.0 s | 6.49 tokens/s | 6.9 GiB |
+| GLM-4.5-Air Q4_K_M | 68.0 GiB | 15.8 s | 0.70 tokens/s | 7.3 GiB |
 
-`--memory 8GiB`, 8 threads and the default cache policy. Muse Glimmer uses 6 GiB of cache and three generated tokens, the others 7 GiB.
+`--memory 8GiB --cache 7GiB`, 8 threads and the default cache policy, `adaptive`.
 
 </details>
 
-## Which options to set
+**Suggested options:** `--memory 8GiB` for the 26B to 35B models, one thread per performance core, `--q8`, and the defaults for the rest.
 
-| | Mixture of experts | Dense |
-|---|---|---|
-| `--memory` | 8GiB for the 26B to 35B models | More than the file, if RAM allows |
-| `--cache-policy` | `adaptive` (default) | `pinned` (default) |
-| `--threads` | The number of performance cores | The same |
-| `--prefill-batch` | 512 (default) | As long as the prompt, up to 512 |
-| Reads | Default | `--prefetch` |
-
-The sections below show the measurements behind each row.
-
-## Cache policy
+### Cache policy
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/policy-dark.svg">
-  <img src="benchmarks/policy-light.svg" alt="Decode speed of four mixture-of-experts models with the adaptive and lfu cache policies at 4, 8 and 12 GiB; the tables below have the values" width="820">
+  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/moe-policy-dark.svg">
+  <img src="benchmarks/moe-policy-light.svg" alt="Decode speed of four mixture-of-experts models with the adaptive and lfu cache policies at 4, 8 and 12 GiB; the table below has the values" width="820">
 </picture>
 
 When a token needs more weights than the cache holds, `lfu` evicts what the next token is about to use. `adaptive` keeps part of it, and is 1.4 to 3 times faster at 4GiB on three models of four. With more memory `lfu` can be slightly ahead, by about 8% on Gemma 4 and Qwen4 at 8GiB.
@@ -87,21 +75,17 @@ When a token needs more weights than the cache holds, `lfu` evicts what the next
 
 </details>
 
-## Memory
+### Memory
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/memory-dark.svg">
-  <img src="benchmarks/memory-light.svg" alt="Decode speed and data read of Qwen4 35B A3B by memory budget, for the adaptive, lfu and pinned policies; the table below has the values" width="820">
+  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/moe-memory-dark.svg">
+  <img src="benchmarks/moe-memory-light.svg" alt="Decode speed and data read of Qwen4 35B A3B by memory budget, for the adaptive, lfu and pinned policies; the table below has the values" width="820">
 </picture>
 
-**Mixture of experts:** more memory helps until the experts a prompt uses fit, at about 7 GiB of cache here. After that it changes little.
-
-**Dense:** below the size of the file, more memory read less but did not add speed.
+More memory helps until the experts a prompt uses fit, at about 7 GiB of cache here. After that it changes little.
 
 <details>
 <summary>Every measurement</summary>
-
-Mixture of experts, Qwen4 35B A3B:
 
 | `--memory` | `--cache` | Policy | TTFT | Decode | Read | Peak RSS |
 |---|---|---|---|---|---|---|
@@ -118,47 +102,19 @@ Mixture of experts, Qwen4 35B A3B:
 | 8GiB | 7GiB | `adaptive` | 4.1 s | 5.23 tokens/s | 12.1 GiB | 6.6 GiB |
 | 12GiB | 11GiB | `lfu` | 3.6 s | 6.57 tokens/s | 9.4 GiB | 7.6 GiB |
 
-Dense, comparison:
-
-| Model | `--memory` | Policy | TTFT | Decode | Minimum to maximum | Read | Peak RSS |
-|---|---|---|---|---|---|---|---|
-| Ministral 3 3B Instruct | 4GiB | `pinned` | 0.3 s | 72.3 tokens/s | 64.9 to 75.1 | 2.0 GiB | 2.1 GiB |
-| Ministral 3 3B Instruct | 8GiB | `pinned` | 0.3 s | 73.8 tokens/s | 69.1 to 76.3 | 2.0 GiB | 2.1 GiB |
-| Ministral 3 3B Instruct | 12GiB | `pinned` | 0.4 s | 68.9 tokens/s | 67.9 to 72.7 | 2.0 GiB | 2.1 GiB |
-| Gemma 4 31B | 4GiB | `pinned` | 7.5 s | 0.22 tokens/s | 0.22 to 0.23 | 115.4 GiB | 4.2 GiB |
-| Gemma 4 31B | 8GiB | `pinned` | 8.6 s | 0.24 tokens/s | 0.24 to 0.26 | 87.4 GiB | 7.9 GiB |
-| Gemma 4 31B | 12GiB | `pinned` | 9.3 s | 0.22 tokens/s | 0.22 to 0.24 | 59.4 GiB | 11.3 GiB |
-| Qwen3 32B | 4GiB | `pinned` | 7.2 s | 0.26 tokens/s | 0.26 to 0.26 | 122.9 GiB | 4.0 GiB |
-| Qwen3 32B | 8GiB | `pinned` | 7.9 s | 0.28 tokens/s | 0.25 to 0.31 | 94.9 GiB | 7.3 GiB |
-| Qwen3 32B | 12GiB | `pinned` | 8.9 s | 0.22 tokens/s | 0.21 to 0.24 | 66.9 GiB | 11.2 GiB |
-
-Dense, Muse Glimmer 1.5 30B:
-
-| `--memory` | `--cache` | TTFT | Decode (minimum to maximum) | Read | Peak RSS |
-|---|---|---|---|---|---|
-| 2GiB | 0 | 50.7 s | 0.060 tokens/s (0.059 to 0.060) | 148.1 GiB | 2.1 GiB |
-| 8GiB | 6GiB | 50.9 s | 0.061 tokens/s (0.051 to 0.061) | 136.1 GiB | 6.4 GiB |
-| 14GiB | 12GiB | 55.1 s | 0.036 tokens/s (0.034 to 0.057) | 124.1 GiB | 12.3 GiB |
-
-- Gemma 4 31B and Qwen3 32B read about half as much at 12GiB as at 4GiB, at about the same speed. Their files are smaller than the RAM, so repeated reads may come from the OS page cache, and a smaller budget leaves it more room. The runs do not measure how much came from that cache, so this is a likely cause, not a verified one. The same may be why Qwen3 30B A3B is not slower at 4GiB.
-- On Muse Glimmer at 14GiB two runs of three were much slower and one was close to the others; memory pressure from the other applications is the likely cause, not a measured one.
-- Peak RSS can exceed `--memory`, which does not cover the tokenizer and metadata.
+Peak RSS can exceed `--memory`, which does not cover the tokenizer and metadata.
 
 </details>
 
-## Threads
+### Threads
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/threads-dark.svg">
-  <img src="benchmarks/threads-light.svg" alt="Decode speed and time to first token of Qwen4 35B A3B from 1 to 12 threads; the tables below have the values" width="820">
+  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/moe-threads-dark.svg">
+  <img src="benchmarks/moe-threads-light.svg" alt="Decode speed and time to first token of Qwen4 35B A3B from 1 to 12 threads; the table below has the values" width="820">
 </picture>
-
-**Mixture of experts:** fastest with one thread per performance core. **Dense:** threads shorten the prompt and barely change decode, which waits for the storage.
 
 <details>
 <summary>Every measurement</summary>
-
-Mixture of experts, Qwen4 35B A3B:
 
 | `--threads` | TTFT | Decode |
 |---|---|---|
@@ -168,20 +124,11 @@ Mixture of experts, Qwen4 35B A3B:
 | 8 | 3.8 s | 6.46 tokens/s |
 | 12 | 4.2 s | 4.28 tokens/s |
 
-Dense, Muse Glimmer 1.5 30B:
-
-| `--threads` | TTFT | Decode |
-|---|---|---|
-| 4 | 80.5 s | 0.055 tokens/s |
-| 8 | 50.7 s | 0.060 tokens/s |
-| 12 | 45.7 s | 0.058 tokens/s |
-
 </details>
 
-## Prefill batch and reads
+### Prefill batch and reads
 
-- **Prefill batch:** one that holds the whole prompt reads the least and gives the first token soonest.
-- **Reads:** `--prefetch` helps the dense model a little. With experts mostly in cache, the ways of reading do not differ beyond the noise.
+A batch that holds the whole prompt, the default up to 512 tokens, reads the least and gives the first token soonest. With experts mostly in cache, the ways of reading do not differ beyond the noise.
 
 <details>
 <summary>Every measurement</summary>
@@ -195,13 +142,6 @@ Prefill batch, Qwen4 35B A3B, 384-token prompt and two generated tokens:
 | 64 | 47.4 s | 8.1 tokens/s | 57.8 GiB |
 | 512 (384 used) | 35.7 s | 10.8 tokens/s | 17.8 GiB |
 
-Prefill batch, Muse Glimmer 1.5 30B, 23-token prompt:
-
-| `--prefill-batch` | TTFT | Read |
-|---|---|---|
-| 8 | 78.3 s | 241.9 GiB |
-| 64 (23 used) | 50.7 s | 148.1 GiB |
-
 Reads and activations, Qwen4 35B A3B:
 
 | Option | TTFT | Decode (minimum to maximum) |
@@ -210,6 +150,104 @@ Reads and activations, Qwen4 35B A3B:
 | `--prefetch` | 4.2 s | 6.21 tokens/s (0.53 to 6.75) |
 | `--adaptive` | 4.0 s | 6.75 tokens/s (5.44 to 6.83) |
 | `--pool` instead of `--q8` | 4.5 s | 5.73 tokens/s (3.56 to 5.80) |
+
+</details>
+
+## Dense models
+
+Each token uses every weight, so speed depends on whether the model fits in the cache. What does not fit is read again for every token.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/dense-dark.svg">
+  <img src="benchmarks/dense-light.svg" alt="File size and decode speed of four dense models with an 8 GiB memory budget; the table below has the values" width="820">
+</picture>
+
+<details>
+<summary>Exact values</summary>
+
+| Model | File | First token | Decode | Peak RSS |
+|---|---|---|---|---|
+| Ministral 3 3B Instruct Q4_K_M | 2.0 GiB | 0.3 s | 73.8 tokens/s | 2.1 GiB |
+| Gemma 4 31B Q4_K_M | 17.1 GiB | 8.6 s | 0.24 tokens/s | 7.9 GiB |
+| Qwen3 32B Q4_K_M | 18.4 GiB | 7.9 s | 0.28 tokens/s | 7.3 GiB |
+| Muse Glimmer 1.5 30B BF16 | 51.9 GiB | 50.9 s | 0.061 tokens/s | 6.4 GiB |
+
+`--memory 8GiB --cache 7GiB`, 8 threads and the default cache policy, `pinned`. Muse Glimmer uses 6 GiB of cache and three generated tokens.
+
+</details>
+
+**Suggested options:** more `--memory` than the size of the file if RAM allows, one thread per performance core, `--q8`, `--prefetch`, and `--prefill-batch` as long as the prompt, up to 512.
+
+### Memory
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/dense-memory-dark.svg">
+  <img src="benchmarks/dense-memory-light.svg" alt="Decode speed and data read of Gemma 4 31B and Qwen3 32B at 4, 8 and 12 GiB; the table below has the values" width="820">
+</picture>
+
+Below the size of the file, more memory reads less but did not add speed.
+
+<details>
+<summary>Every measurement</summary>
+
+| Model | `--memory` | Policy | TTFT | Decode | Minimum to maximum | Read | Peak RSS |
+|---|---|---|---|---|---|---|---|
+| Ministral 3 3B Instruct | 4GiB | `pinned` | 0.3 s | 72.3 tokens/s | 64.9 to 75.1 | 2.0 GiB | 2.1 GiB |
+| Ministral 3 3B Instruct | 8GiB | `pinned` | 0.3 s | 73.8 tokens/s | 69.1 to 76.3 | 2.0 GiB | 2.1 GiB |
+| Ministral 3 3B Instruct | 12GiB | `pinned` | 0.4 s | 68.9 tokens/s | 67.9 to 72.7 | 2.0 GiB | 2.1 GiB |
+| Gemma 4 31B | 4GiB | `pinned` | 7.5 s | 0.22 tokens/s | 0.22 to 0.23 | 115.4 GiB | 4.2 GiB |
+| Gemma 4 31B | 8GiB | `pinned` | 8.6 s | 0.24 tokens/s | 0.24 to 0.26 | 87.4 GiB | 7.9 GiB |
+| Gemma 4 31B | 12GiB | `pinned` | 9.3 s | 0.22 tokens/s | 0.22 to 0.24 | 59.4 GiB | 11.3 GiB |
+| Qwen3 32B | 4GiB | `pinned` | 7.2 s | 0.26 tokens/s | 0.26 to 0.26 | 122.9 GiB | 4.0 GiB |
+| Qwen3 32B | 8GiB | `pinned` | 7.9 s | 0.28 tokens/s | 0.25 to 0.31 | 94.9 GiB | 7.3 GiB |
+| Qwen3 32B | 12GiB | `pinned` | 8.9 s | 0.22 tokens/s | 0.21 to 0.24 | 66.9 GiB | 11.2 GiB |
+
+Muse Glimmer 1.5 30B:
+
+| `--memory` | `--cache` | TTFT | Decode (minimum to maximum) | Read | Peak RSS |
+|---|---|---|---|---|---|
+| 2GiB | 0 | 50.7 s | 0.060 tokens/s (0.059 to 0.060) | 148.1 GiB | 2.1 GiB |
+| 8GiB | 6GiB | 50.9 s | 0.061 tokens/s (0.051 to 0.061) | 136.1 GiB | 6.4 GiB |
+| 14GiB | 12GiB | 55.1 s | 0.036 tokens/s (0.034 to 0.057) | 124.1 GiB | 12.3 GiB |
+
+- The files of Gemma 4 31B and Qwen3 32B are smaller than the RAM, so repeated reads may come from the OS page cache, and a smaller budget leaves it more room. The runs do not measure how much came from that cache, so this is a likely cause, not a verified one.
+- On Muse Glimmer at 14GiB two runs of three were much slower and one was close to the others; memory pressure from the other applications is the likely cause, not a measured one.
+
+</details>
+
+### Threads
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/dense-threads-dark.svg">
+  <img src="benchmarks/dense-threads-light.svg" alt="Time to first token and decode speed of Muse Glimmer 1.5 30B with 4, 8 and 12 threads; the table below has the values" width="820">
+</picture>
+
+Each weight read serves many positions of the prompt, so threads help there. Decode waits for the storage.
+
+<details>
+<summary>Every measurement</summary>
+
+| `--threads` | TTFT | Decode |
+|---|---|---|
+| 4 | 80.5 s | 0.055 tokens/s |
+| 8 | 50.7 s | 0.060 tokens/s |
+| 12 | 45.7 s | 0.058 tokens/s |
+
+</details>
+
+### Prefill batch and reads
+
+A batch that holds the whole prompt reads the model once for it. `--prefetch` helps a little.
+
+<details>
+<summary>Every measurement</summary>
+
+Prefill batch, Muse Glimmer 1.5 30B, 23-token prompt:
+
+| `--prefill-batch` | TTFT | Read |
+|---|---|---|
+| 8 | 78.3 s | 241.9 GiB |
+| 64 (23 used) | 50.7 s | 148.1 GiB |
 
 Reads, Muse Glimmer 1.5 30B. Its weights are BF16, for which `--q8` changes nothing:
 

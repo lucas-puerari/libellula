@@ -6,30 +6,45 @@ Run language models larger than your RAM, on the CPU. You set a memory budget; t
 
 Libellula is written in Rust and runs dense and mixture-of-experts (MoE) models from GGUF, safetensors (Hugging Face and MLX) and ONNX files. It generates a greedy completion of one prompt: there are no chat templates, sampling, server or GPU backends.
 
+**Mixture-of-experts models** can be much larger than RAM, because each token uses a few experts:
+
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/benchmarks/overview-dark.svg">
-  <img src="docs/benchmarks/overview-light.svg" alt="File size and decode speed of eight models with an 8 GiB memory budget; the table below has the values" width="820">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/benchmarks/moe-dark.svg">
+  <img src="docs/benchmarks/moe-light.svg" alt="File size and decode speed of four mixture-of-experts models with an 8 GiB memory budget; the table below has the values" width="820">
 </picture>
 
 <details>
 <summary>Exact values</summary>
 
-| Model | Kind | File | First token | Decode | Peak RSS |
-|---|---|---|---|---|---|
-| Gemma 4 26B A4B Q4_K_M | mixture of experts | 15.8 GiB | 3.8 s | 6.89 tokens/s | 7.0 GiB |
-| Qwen3 30B A3B Q4_K_M | mixture of experts | 17.3 GiB | 2.6 s | 12.4 tokens/s | 7.0 GiB |
-| Qwen4 35B A3B Q6_K | mixture of experts | 49.7 GiB | 4.0 s | 6.49 tokens/s | 6.9 GiB |
-| GLM-4.5-Air Q4_K_M | mixture of experts | 68.0 GiB | 15.8 s | 0.70 tokens/s | 7.3 GiB |
-| Ministral 3 3B Instruct Q4_K_M | dense | 2.0 GiB | 0.3 s | 73.8 tokens/s | 2.1 GiB |
-| Gemma 4 31B Q4_K_M | dense | 17.1 GiB | 8.6 s | 0.24 tokens/s | 7.9 GiB |
-| Qwen3 32B Q4_K_M | dense | 18.4 GiB | 7.9 s | 0.28 tokens/s | 7.3 GiB |
-| Muse Glimmer 1.5 30B BF16 | dense | 51.9 GiB | 50.9 s | 0.061 tokens/s | 6.4 GiB |
-
-`--memory 8GiB`, 8 threads, medians of three runs with a prompt of 23 to 27 tokens.
+| Model | File | First token | Decode | Peak RSS |
+|---|---|---|---|---|
+| Gemma 4 26B A4B Q4_K_M | 15.8 GiB | 3.8 s | 6.89 tokens/s | 7.0 GiB |
+| Qwen3 30B A3B Q4_K_M | 17.3 GiB | 2.6 s | 12.4 tokens/s | 7.0 GiB |
+| Qwen4 35B A3B Q6_K | 49.7 GiB | 4.0 s | 6.49 tokens/s | 6.9 GiB |
+| GLM-4.5-Air Q4_K_M | 68.0 GiB | 15.8 s | 0.70 tokens/s | 7.3 GiB |
 
 </details>
 
-See [benchmarks](docs/benchmarks.md) for what each option changes and how to reproduce the numbers.
+**Dense models** use every weight for every token, so they are fast when they fit in the budget:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/benchmarks/dense-dark.svg">
+  <img src="docs/benchmarks/dense-light.svg" alt="File size and decode speed of four dense models with an 8 GiB memory budget; the table below has the values" width="820">
+</picture>
+
+<details>
+<summary>Exact values</summary>
+
+| Model | File | First token | Decode | Peak RSS |
+|---|---|---|---|---|
+| Ministral 3 3B Instruct Q4_K_M | 2.0 GiB | 0.3 s | 73.8 tokens/s | 2.1 GiB |
+| Gemma 4 31B Q4_K_M | 17.1 GiB | 8.6 s | 0.24 tokens/s | 7.9 GiB |
+| Qwen3 32B Q4_K_M | 18.4 GiB | 7.9 s | 0.28 tokens/s | 7.3 GiB |
+| Muse Glimmer 1.5 30B BF16 | 51.9 GiB | 50.9 s | 0.061 tokens/s | 6.4 GiB |
+
+</details>
+
+Both with `--memory 8GiB` and 8 threads, medians of three runs. See [benchmarks](docs/benchmarks.md) for what each option changes and how to reproduce the numbers.
 
 ## Quick start
 
