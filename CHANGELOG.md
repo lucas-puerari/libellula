@@ -17,7 +17,7 @@ First release: a CPU inference engine that generates a greedy completion of one 
 - **Checks on load.** An ONNX graph whose nodes are not connected the way the decoder computes them is refused instead of producing wrong text.
 - **Release archives** for Linux x86_64 and aarch64 (glibc 2.35 or later; the aarch64 build runs on any 64-bit Arm CPU and uses the dot-product and i8mm kernels where the CPU has them), macOS arm64 and Windows x86_64. Each holds the binary, the documentation, the license texts of every dependency and a SHA-256 checksum.
 
-Tests build synthetic models in code and depend on no published checkpoint; [architecture](https://github.com/lucas-puerari/libellula/blob/main/docs/architecture.md#validation) lists what they check. Libellula downloads nothing: models are files you provide. [Benchmarks](https://github.com/lucas-puerari/libellula/blob/main/docs/benchmarks.md) reports a dense and a mixture-of-experts model larger than RAM, with exact files and commands.
+Tests build synthetic models in code and depend on no published checkpoint; [architecture](https://github.com/lucas-puerari/libellula/blob/main/docs/architecture.md#validation) lists what they check. Libellula downloads nothing: models are files you provide. [Benchmarks](https://github.com/lucas-puerari/libellula/blob/main/docs/benchmarks.md) compares seven dense and mixture-of-experts models, with exact files and commands.
 
 Known limitations: no sampling, chat templates or server; no GPU backend; quantized safetensors other than MLX (GPTQ, AWQ, FP8) and unquantized ONNX models do not load. The macOS binary is not signed or notarized, so Gatekeeper blocks it when a browser downloaded the archive: `xattr -d com.apple.quarantine libellula` clears the flag.
 

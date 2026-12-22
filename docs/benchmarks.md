@@ -1,36 +1,74 @@
 # Benchmarks
 
-What Libellula does with one dense and one mixture-of-experts model, both about twice as large as the RAM of the machine, as each option changes. The numbers describe these files on this machine: they are not a ranking of models or engines.
+What Libellula does with dense and mixture-of-experts models, from one that fits in memory to two about twice as large as the RAM of the machine. One table compares all but one of them at three memory budgets; then one dense and one mixture-of-experts model show what each option changes. The numbers describe these files on this machine: they are not a ranking of models or engines.
 
-| Model | File | Budget | TTFT, 23-token prompt | Decode | Peak RSS |
+With `--memory 8GiB` and the default cache policy (the Muse Glimmer row comes from its own section, with 6 GiB of cache and three generated tokens):
+
+| Model | Kind | File | First token | Decode | Peak RSS |
 |---|---|---|---|---|---|
-| Muse Glimmer 1.5 30B, dense, BF16 | 51.9 GiB | 2GiB | 50.7 s | 0.060 tokens/s | 2.1 GiB |
-| Qwen4 35B A3B, mixture of experts, Q6_K | 49.7 GiB | 8GiB | 3.8 s | 6.46 tokens/s | 7.7 GiB |
+| Ministral 3 3B Instruct Q4_K_M | dense | 2.0 GiB | 0.3 s | 73.8 tokens/s | 2.1 GiB |
+| Gemma 4 31B Q4_K_M | dense | 17.1 GiB | 8.6 s | 0.24 tokens/s | 7.9 GiB |
+| Qwen3 32B Q4_K_M | dense | 18.4 GiB | 7.9 s | 0.28 tokens/s | 7.3 GiB |
+| Muse Glimmer 1.5 30B BF16 | dense | 51.9 GiB | 50.9 s | 0.061 tokens/s | 6.4 GiB |
+| Gemma 4 26B A4B Q4_K_M | mixture of experts | 15.8 GiB | 3.5 s | 7.48 tokens/s | 7.5 GiB |
+| Qwen3 30B A3B Q4_K_M | mixture of experts | 17.3 GiB | 1.7 s | 12.1 tokens/s | 7.5 GiB |
+| Qwen4 35B A3B Q6_K | mixture of experts | 49.7 GiB | 3.5 s | 7.00 tokens/s | 7.7 GiB |
 
 ## Models
 
-| | Dense | Mixture of experts |
-|---|---|---|
-| Original model | [`meta-models/Muse-Glimmer-1.5-30B`](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B) | [`Qwen/Qwen4-35B-A3B`](https://huggingface.co/Qwen/Qwen4-35B-A3B) |
-| GGUF architecture | `muse-glimmer` | `qwen4exp` |
-| Repository | [`unsloth/Muse-Glimmer-1.5-30B-GGUF`](https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF/tree/3fd47b689ebdc2e160b537717cae869a85e1811a) | [`bartowski/Qwen4-35B-A3B-GGUF`](https://huggingface.co/bartowski/Qwen4-35B-A3B-GGUF/tree/beca70cfdea28322e3ed11e224848936fb0ccfc6) |
-| Revision | `3fd47b689ebdc2e160b537717cae869a85e1811a` | `beca70cfdea28322e3ed11e224848936fb0ccfc6` |
-| File | `Muse-Glimmer-1.5-30B-BF16.gguf` | `Qwen4-35B-A3B-Q6_K.gguf` |
-| Size | 55,725,521,120 bytes (51.9 GiB) | 53,339,214,112 bytes (49.7 GiB) |
-| SHA-256 | `f370c4c7b51cf69b9e53070555a724067efb1e11ac64b324cc17e802dd953e87` | `2b424fdbea8fdc8ca74bd3ebf5b2558c987c33fb083607d331eb07c795fc784d` |
-| License | Apache-2.0 | Apache-2.0 |
+- **Ministral 3 3B Instruct**, dense, architecture `mistral3`, from [`mistralai/Ministral-3-3B-Instruct-2512-BF16`](https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512-BF16)
+  - Repository: [`lmstudio-community/Ministral-3-3B-Instruct-2512-GGUF`](https://huggingface.co/lmstudio-community/Ministral-3-3B-Instruct-2512-GGUF/tree/94b49547f1931930f002226bc0a68b5f10a4ee25), revision `94b49547f1931930f002226bc0a68b5f10a4ee25`
+  - File: `Ministral-3-3B-Instruct-2512-Q4_K_M.gguf`, 2,146,498,240 bytes (2.0 GiB)
+  - SHA-256: `ee46f8f2cc4acf15e89699563e23b4a3919dce2e9ce7c44b53778d6590318e96`
+- **Gemma 4 31B**, dense, architecture `gemma4`, from [`google/gemma-4-31B-it`](https://huggingface.co/google/gemma-4-31B-it)
+  - Repository: [`unsloth/gemma-4-31B-it-GGUF`](https://huggingface.co/unsloth/gemma-4-31B-it-GGUF/tree/c1ac76e99d5513b141e8adde7288b85c3f9c32ec), revision `c1ac76e99d5513b141e8adde7288b85c3f9c32ec`
+  - File: `gemma-4-31B-it-Q4_K_M.gguf`, 18,323,733,440 bytes (17.1 GiB)
+  - SHA-256: `38bd64c852c4b460434cc7162fa9bdcf242faf86502581a754cb72956bb17f84`
+- **Qwen3 32B**, dense, architecture `qwen3`, from [`Qwen/Qwen3-32B`](https://huggingface.co/Qwen/Qwen3-32B)
+  - Repository: [`Qwen/Qwen3-32B-GGUF`](https://huggingface.co/Qwen/Qwen3-32B-GGUF/tree/938a7432affaec9157f883a87164e2646ae17555), revision `938a7432affaec9157f883a87164e2646ae17555`
+  - File: `Qwen3-32B-Q4_K_M.gguf`, 19,762,149,024 bytes (18.4 GiB)
+  - SHA-256: `efd971561896866f0e910cce52761ca77b1b138090c7f15fe284676d57d1f689`
+- **Muse Glimmer 1.5 30B**, dense, architecture `muse-glimmer`, from [`meta-models/Muse-Glimmer-1.5-30B`](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B)
+  - Repository: [`unsloth/Muse-Glimmer-1.5-30B-GGUF`](https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF/tree/3fd47b689ebdc2e160b537717cae869a85e1811a), revision `3fd47b689ebdc2e160b537717cae869a85e1811a`
+  - File: `Muse-Glimmer-1.5-30B-BF16.gguf`, 55,725,521,120 bytes (51.9 GiB)
+  - SHA-256: `f370c4c7b51cf69b9e53070555a724067efb1e11ac64b324cc17e802dd953e87`
+- **Gemma 4 26B A4B**, mixture of experts, architecture `gemma4`, from [`google/gemma-4-26B-A4B-it`](https://huggingface.co/google/gemma-4-26B-A4B-it)
+  - Repository: [`unsloth/gemma-4-26B-A4B-it-GGUF`](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF/tree/c099eb48e663fd284577b04978a94ffccb261841), revision `c099eb48e663fd284577b04978a94ffccb261841`
+  - File: `gemma-4-26B-A4B-it-UD-Q4_K_M.gguf`, 16,947,541,728 bytes (15.8 GiB)
+  - SHA-256: `f2c28b3dc4776931ac6f879e11f203dec637ea0f14267a86ec8f6165f63f293f`
+- **Qwen3 30B A3B**, mixture of experts, architecture `qwen3moe`, from [`Qwen/Qwen3-30B-A3B`](https://huggingface.co/Qwen/Qwen3-30B-A3B)
+  - Repository: [`Qwen/Qwen3-30B-A3B-GGUF`](https://huggingface.co/Qwen/Qwen3-30B-A3B-GGUF/tree/e4d4bafdfb96a411a163846265362aceb0b9c63a), revision `e4d4bafdfb96a411a163846265362aceb0b9c63a`
+  - File: `Qwen3-30B-A3B-Q4_K_M.gguf`, 18,556,685,824 bytes (17.3 GiB)
+  - SHA-256: `0d003f6662faee786ed5da3e31b29c978de5ae5d275c8794c606a7f3c01aa8f5`
+- **Qwen4 35B A3B**, mixture of experts, architecture `qwen4exp`, from [`Qwen/Qwen4-35B-A3B`](https://huggingface.co/Qwen/Qwen4-35B-A3B)
+  - Repository: [`bartowski/Qwen4-35B-A3B-GGUF`](https://huggingface.co/bartowski/Qwen4-35B-A3B-GGUF/tree/beca70cfdea28322e3ed11e224848936fb0ccfc6), revision `beca70cfdea28322e3ed11e224848936fb0ccfc6`
+  - File: `Qwen4-35B-A3B-Q6_K.gguf`, 53,339,214,112 bytes (49.7 GiB)
+  - SHA-256: `2b424fdbea8fdc8ca74bd3ebf5b2558c987c33fb083607d331eb07c795fc784d`
 
-About 20 GiB of the Qwen4 file is a table of n-gram embeddings that Libellula reads by row, so its size overstates the weights a token needs.
+Every license is Apache-2.0. About 20 GiB of the Qwen4 file is a table of n-gram embeddings that Libellula reads by row, so its size overstates the weights a token needs.
 
 ## Setup
 
-- **Libellula** 0.1.0 at commit `cbb4cf10d902fe9d6cc0c709abca36c361f2d9b5`, built with `cargo build --release --locked` and rustc 1.98.1.
+- **Libellula** 0.1.0, built with `cargo build --release --locked` and rustc 1.98.1: commit `6fa17c4334046a1eb33ee03b9119e39b30373e14` for the comparison, `cbb4cf10d902fe9d6cc0c709abca36c361f2d9b5` for the two detailed sections and every Muse Glimmer number.
 - **Machine:** Apple M4 Pro, 12 CPU cores, 24 GB of RAM, internal SSD, macOS 15.5, on AC power.
 - **Runs:** one process at a time. After a discarded warm-up, each configuration ran once per round for three rounds, and the rounds started at different points of the list. Tables show the median of three.
 - **Not controlled:** other applications were open and 6 to 15 GB of swap was in use, recorded per run in the CSV files. The OS page cache was not cleared, so some reads came from RAM. A few runs slowed down several times over; the raw data keeps them.
-- **Prompts:** the short one is "Il sistema solare ha otto pianeti. In ordine di distanza dal Sole sono: Mercurio, Venere," (23 tokens in both models). The long one is 384 tokens; its IDs are in the CSV file.
+- **Prompts:** the short one is "Il sistema solare ha otto pianeti. In ordine di distanza dal Sole sono: Mercurio, Venere," (23 to 27 tokens, depending on the model). The long one is 384 tokens; its IDs are in the CSV file.
 
-Every table changes one option of these commands:
+Instruct models get the prompt as it is, without their chat format: that can degrade the text, not the speed.
+
+The comparison runs these commands for `4GiB`, `8GiB` and `12GiB`, with 1 GiB less of cache:
+
+```sh
+# Dense; Gemma 4 31B and Qwen3 32B generate 8 tokens, Ministral 3 32.
+libellula benchmark inference "$MODEL" --prompt "$PROMPT" --max-tokens 8 \
+  --memory 8GiB --cache 7GiB --cache-policy pinned --threads 8 --prefill-batch 64 --prefetch --q8 --csv
+# Mixture of experts, with the policies lfu (the default) and adaptive.
+libellula benchmark inference "$MODEL" --prompt "$PROMPT" --max-tokens 32 \
+  --memory 8GiB --cache 7GiB --cache-policy lfu --threads 8 --prefill-batch 512 --q8 --csv
+```
+
+The tables of the detailed sections change one option of these commands:
 
 ```sh
 libellula benchmark inference Muse-Glimmer-1.5-30B-BF16.gguf --prompt "$PROMPT" --max-tokens 3 \
@@ -40,6 +78,44 @@ libellula benchmark inference Qwen4-35B-A3B-Q6_K.gguf --prompt "$PROMPT" --max-t
 ```
 
 TTFT is the time to the first token, setup included. Decode is the rate of the tokens after the first. Read is what the process asked of the file in the whole run.
+
+## Comparison
+
+| Model | `--memory` | Policy | TTFT | Decode | Minimum to maximum | Read | Peak RSS |
+|---|---|---|---|---|---|---|---|
+| Ministral 3 3B Instruct | 4GiB | `pinned` | 0.3 s | 72.3 tokens/s | 64.9 to 75.1 | 2.0 GiB | 2.1 GiB |
+| Ministral 3 3B Instruct | 8GiB | `pinned` | 0.3 s | 73.8 tokens/s | 69.1 to 76.3 | 2.0 GiB | 2.1 GiB |
+| Ministral 3 3B Instruct | 12GiB | `pinned` | 0.4 s | 68.9 tokens/s | 67.9 to 72.7 | 2.0 GiB | 2.1 GiB |
+| Gemma 4 31B | 4GiB | `pinned` | 7.5 s | 0.22 tokens/s | 0.22 to 0.23 | 115.4 GiB | 4.2 GiB |
+| Gemma 4 31B | 8GiB | `pinned` | 8.6 s | 0.24 tokens/s | 0.24 to 0.26 | 87.4 GiB | 7.9 GiB |
+| Gemma 4 31B | 12GiB | `pinned` | 9.3 s | 0.22 tokens/s | 0.22 to 0.24 | 59.4 GiB | 11.3 GiB |
+| Qwen3 32B | 4GiB | `pinned` | 7.2 s | 0.26 tokens/s | 0.26 to 0.26 | 122.9 GiB | 4.0 GiB |
+| Qwen3 32B | 8GiB | `pinned` | 7.9 s | 0.28 tokens/s | 0.25 to 0.31 | 94.9 GiB | 7.3 GiB |
+| Qwen3 32B | 12GiB | `pinned` | 8.9 s | 0.22 tokens/s | 0.21 to 0.24 | 66.9 GiB | 11.2 GiB |
+| Gemma 4 26B A4B | 4GiB | `lfu` | 3.5 s | 2.05 tokens/s | 2.02 to 2.06 | 107.9 GiB | 4.4 GiB |
+| Gemma 4 26B A4B | 4GiB | `adaptive` | 2.9 s | 5.44 tokens/s | 5.31 to 5.81 | 26.7 GiB | 4.8 GiB |
+| Gemma 4 26B A4B | 8GiB | `lfu` | 3.5 s | 7.48 tokens/s | 7.41 to 8.13 | 10.0 GiB | 7.5 GiB |
+| Gemma 4 26B A4B | 8GiB | `adaptive` | 3.8 s | 6.89 tokens/s | 6.86 to 7.24 | 11.5 GiB | 7.0 GiB |
+| Gemma 4 26B A4B | 12GiB | `lfu` | 3.8 s | 7.90 tokens/s | 7.57 to 8.36 | 8.9 GiB | 7.4 GiB |
+| Gemma 4 26B A4B | 12GiB | `adaptive` | 4.0 s | 8.13 tokens/s | 7.70 to 8.22 | 8.9 GiB | 7.6 GiB |
+| Qwen3 30B A3B | 4GiB | `lfu` | 2.2 s | 16.5 tokens/s | 15.8 to 16.9 | 19.2 GiB | 4.3 GiB |
+| Qwen3 30B A3B | 4GiB | `adaptive` | 1.1 s | 16.3 tokens/s | 13.2 to 16.6 | 19.2 GiB | 4.1 GiB |
+| Qwen3 30B A3B | 8GiB | `lfu` | 1.7 s | 12.1 tokens/s | 11.6 to 13.1 | 10.2 GiB | 7.5 GiB |
+| Qwen3 30B A3B | 8GiB | `adaptive` | 2.6 s | 12.4 tokens/s | 11.7 to 12.5 | 11.2 GiB | 7.0 GiB |
+| Qwen3 30B A3B | 12GiB | `lfu` | 2.3 s | 14.5 tokens/s | 13.1 to 16.4 | 8.8 GiB | 7.9 GiB |
+| Qwen3 30B A3B | 12GiB | `adaptive` | 2.5 s | 16.0 tokens/s | 14.9 to 17.2 | 8.8 GiB | 8.0 GiB |
+| Qwen4 35B A3B | 4GiB | `lfu` | 3.8 s | 1.97 tokens/s | 1.93 to 1.98 | 105.8 GiB | 5.0 GiB |
+| Qwen4 35B A3B | 4GiB | `adaptive` | 2.8 s | 5.99 tokens/s | 5.87 to 6.04 | 23.2 GiB | 5.0 GiB |
+| Qwen4 35B A3B | 8GiB | `lfu` | 3.5 s | 7.00 tokens/s | 6.86 to 7.16 | 10.9 GiB | 7.7 GiB |
+| Qwen4 35B A3B | 8GiB | `adaptive` | 4.0 s | 6.49 tokens/s | 6.38 to 6.55 | 12.1 GiB | 6.9 GiB |
+| Qwen4 35B A3B | 12GiB | `lfu` | 4.2 s | 7.16 tokens/s | 6.67 to 7.78 | 9.4 GiB | 7.6 GiB |
+| Qwen4 35B A3B | 12GiB | `adaptive` | 4.3 s | 7.38 tokens/s | 7.26 to 7.48 | 9.4 GiB | 7.6 GiB |
+
+Each model generated the same tokens in every configuration.
+
+- **Mixture of experts and dense models of similar size** differ by more than an order of magnitude: a token uses a few experts of the first and every weight of the second.
+- **The default `lfu`** never hits on Gemma 4 and Qwen4 at 4GiB, where one token cycles through more weights than the cache holds. `adaptive` is 2.7 and 3.0 times faster there. At 8GiB `lfu` is about 8% faster on both. On Qwen3 the two are within the noise.
+- **More memory does not speed up the dense models of 17 to 18 GiB**, although they read about half as much. Their files are smaller than the RAM, so repeated reads may come from the OS page cache, and a smaller budget leaves it more room. The same may be why Qwen3 30B A3B is not slower at 4GiB. The runs do not measure how much came from that cache, so this is a likely cause, not a verified one.
 
 ## Dense: Muse Glimmer 1.5 30B
 
@@ -143,7 +219,8 @@ These runs generate two tokens. Read covers the whole run.
 
 ## Raw data
 
-One row per run, warm-up included, as `--csv` prints it, after five columns that identify the run: `axis`, `value`, `round`, `commit` and `swap_used_mib_before`.
+One row per run, warm-up included, as `--csv` prints it, after columns that identify the run: `axis`, `value`, `round`, `commit` and `swap_used_mib_before`, and in the comparison `model`.
 
+- [Comparison](https://github.com/lucas-puerari/libellula/blob/main/docs/benchmarks/common.csv)
 - [Muse Glimmer 1.5 30B, BF16](https://github.com/lucas-puerari/libellula/blob/main/docs/benchmarks/muse-glimmer-1.5-30b-bf16.csv)
 - [Qwen4 35B A3B, Q6_K](https://github.com/lucas-puerari/libellula/blob/main/docs/benchmarks/qwen4-35b-a3b-q6_k.csv)

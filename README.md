@@ -62,12 +62,17 @@ A MoE layer uses only a few experts per token, and each expert matrix is cached 
 
 ## Performance
 
-Two models about twice as large as RAM, on an Apple M4 Pro with 24 GB. Medians of three runs with a 23-token prompt and 8 threads:
+On an Apple M4 Pro with 24 GB of RAM, `--memory 8GiB` and 8 threads. Medians of three runs with a prompt of 23 to 27 tokens:
 
-| Model | File | `--memory` | First token | Decode | Peak RSS |
+| Model | Kind | File | First token | Decode | Peak RSS |
 |---|---|---|---|---|---|
-| Qwen4 35B A3B, mixture of experts, Q6_K | 49.7 GiB | 8GiB | 3.8 s | 6.46 tokens/s | 7.7 GiB |
-| Muse Glimmer 1.5 30B, dense, BF16 | 51.9 GiB | 2GiB | 50.7 s | 0.060 tokens/s | 2.1 GiB |
+| Ministral 3 3B Instruct Q4_K_M | dense | 2.0 GiB | 0.3 s | 73.8 tokens/s | 2.1 GiB |
+| Gemma 4 31B Q4_K_M | dense | 17.1 GiB | 8.6 s | 0.24 tokens/s | 7.9 GiB |
+| Qwen3 32B Q4_K_M | dense | 18.4 GiB | 7.9 s | 0.28 tokens/s | 7.3 GiB |
+| Muse Glimmer 1.5 30B BF16 | dense | 51.9 GiB | 50.9 s | 0.061 tokens/s | 6.4 GiB |
+| Gemma 4 26B A4B Q4_K_M | mixture of experts | 15.8 GiB | 3.5 s | 7.48 tokens/s | 7.5 GiB |
+| Qwen3 30B A3B Q4_K_M | mixture of experts | 17.3 GiB | 1.7 s | 12.1 tokens/s | 7.5 GiB |
+| Qwen4 35B A3B Q6_K | mixture of experts | 49.7 GiB | 3.5 s | 7.00 tokens/s | 7.7 GiB |
 
 [Benchmarks](docs/benchmarks.md) shows how memory, cache policy, threads, reads and prefill batch change these numbers, with the exact files (revision and SHA-256), commands and raw data.
 
