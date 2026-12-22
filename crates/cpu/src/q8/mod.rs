@@ -31,10 +31,10 @@ pub(crate) fn kernels(q4_k: bool, kernel: Kernel) -> Kernels {
     if kernel != Kernel::Scalar
         && let Some(mut arm) = neon::kernels(q4_k)
     {
-        if kernel == Kernel::Auto
-            && let Some(pairs) = i8mm::pairs(q4_k)
-        {
-            arm.pairs = pairs;
+        if kernel == Kernel::Auto {
+            // Without i8mm this keeps the dot products, on the same line so
+            // that every CPU covers it.
+            arm.pairs = i8mm::pairs(q4_k).unwrap_or(arm.pairs);
         }
         return arm;
     }
