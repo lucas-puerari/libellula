@@ -189,3 +189,17 @@ fn routing_takes_the_most_probable_experts_and_renormalizes() {
     assert!((weights.iter().sum::<f32>() - 1.0).abs() < 1e-6);
     assert_eq!(route(&[2., 2.], 1), [(0, 1.0)]);
 }
+
+#[test]
+fn gelu_gate_matches_the_tanh_approximation() {
+    use libellula_inference::math::gelu_glu;
+    let inputs = [-40.0_f32, -3.0, -0.5, 0.0, 0.25, 2.0, 40.0];
+    let mut gate = inputs;
+    gelu_glu(&mut gate, &[2.0; 7]);
+    let expected = inputs.map(|x| {
+        let x = f64::from(x);
+        let y = (2.0 / std::f64::consts::PI).sqrt() * (x + 0.044715 * x.powi(3));
+        (x * (1.0 + y.tanh())) as f32
+    });
+    close(&gate, &expected);
+}

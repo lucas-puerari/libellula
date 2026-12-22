@@ -70,19 +70,17 @@ impl<'a> Ffn<'a> {
         })
     }
 
-    pub(crate) fn apply(
-        &mut self,
-        runtime: &mut Runtime,
-        x: &[Vec<f32>],
-        dim: usize,
-    ) -> Result<Vec<Vec<f32>>> {
+    pub(crate) fn apply(&mut self, runtime: &mut Runtime, x: &[Vec<f32>]) -> Result<Vec<Vec<f32>>> {
         match self {
-            Self::Dense(projections) => swiglu_ffn(runtime, projections, x),
+            Self::Dense(projections) => gated_ffn(runtime, projections, x, swiglu),
             Self::Experts {
                 router,
                 experts,
                 used,
-            } => mixture(runtime, router, experts, *used, x, dim),
+            } => {
+                let logits = router.apply(runtime, x)?;
+                mixture(runtime, &logits, experts, *used, x, swiglu, None)
+            }
         }
     }
 }
@@ -151,7 +149,7 @@ impl<'a> Layer<'a> {
             .iter()
             .map(|v| rms_norm(v, &self.ffn_norm, c.eps))
             .collect();
-        let mut output = self.ffn.apply(runtime, &norm, c.dim)?;
+        let mut output = self.ffn.apply(runtime, &norm)?;
         if let Some(glimmer) = &self.glimmer {
             normalize(&mut output, &glimmer.post_ffn);
         }
@@ -225,22 +223,24 @@ impl<'a> Layer<'a> {
     }
 }
 
-/// Route each position to its weighted top experts. Positions are grouped
+/// Route each position to its weighted top experts, each output times the
+/// expert's scale if there are any. Positions are grouped
 /// by expert so each selected expert runs once per chunk, in index order,
 /// after all of them are loaded concurrently.
-fn mixture(
+pub(crate) fn mixture(
     runtime: &mut Runtime,
-    router: &mut Projection<'_>,
+    logits: &[Vec<f32>],
     experts: &mut [[Projection<'_>; 3]],
     used: usize,
     norm: &[Vec<f32>],
-    dim: usize,
+    activation: Activation,
+    scales: Option<&[f32]>,
 ) -> Result<Vec<Vec<f32>>> {
-    let logits = router.apply(runtime, norm)?;
     let mut routes = vec![Vec::new(); experts.len()];
     for (position, scores) in logits.iter().enumerate() {
         for (expert, weight) in math::route(scores, used) {
-            routes[expert].push((position, weight));
+            let scale = scales.map_or(1.0, |s| s[expert]);
+            routes[expert].push((position, weight * scale));
         }
     }
     let spans: Vec<_> = experts
@@ -250,13 +250,13 @@ fn mixture(
         .flat_map(|(projections, _)| projections.iter().map(Projection::span))
         .collect();
     weights::admit(runtime, &spans)?;
-    let mut output = vec![vec![0.0; dim]; norm.len()];
+    let mut output = vec![vec![0.0; norm[0].len()]; norm.len()];
     for (projections, route) in experts.iter_mut().zip(&routes) {
         if route.is_empty() {
             continue;
         }
         let inputs: Vec<_> = route.iter().map(|&(p, _)| norm[p].clone()).collect();
-        let results = swiglu_ffn(runtime, projections, &inputs)?;
+        let results = gated_ffn(runtime, projections, &inputs, activation)?;
         for (&(position, weight), result) in route.iter().zip(results) {
             for (o, r) in output[position].iter_mut().zip(result) {
                 *o += weight * r;
@@ -267,7 +267,7 @@ fn mixture(
 }
 
 /// Minimum multiply-adds before attention is split across the pool.
-const PARALLEL_ATTENTION: usize = 1 << 16;
+pub(crate) const PARALLEL_ATTENTION: usize = 1 << 16;
 
 /// Attend every position of a chunk starting at absolute position `pos`.
 pub(crate) fn attention(
@@ -293,17 +293,21 @@ pub(crate) fn attention(
     )
 }
 
-/// Gate, up and down projections with a SwiGLU between them.
-pub(crate) fn swiglu_ffn(
+/// Combines the gate projection, in place, with the up projection.
+pub(crate) type Activation = fn(&mut [f32], &[f32]);
+
+/// Gate, up and down projections with a gated activation between them.
+pub(crate) fn gated_ffn(
     runtime: &mut Runtime,
     [gate, up, down]: &mut [Projection<'_>; 3],
     x: &[Vec<f32>],
+    activation: Activation,
 ) -> Result<Vec<Vec<f32>>> {
     let mut ffn = apply_shared(runtime, &mut [gate, up], x)?;
     let up = ffn.pop().unwrap();
     let mut gate = ffn.pop().unwrap();
     for (g, up) in gate.iter_mut().zip(up) {
-        swiglu(g, &up);
+        activation(g, &up);
     }
     down.apply(runtime, &gate)
 }
@@ -314,7 +318,7 @@ fn normalize(rows: &mut [Vec<f32>], weight: &[f32]) {
     }
 }
 
-fn add_residual(x: &mut [Vec<f32>], deltas: Vec<Vec<f32>>) {
+pub(crate) fn add_residual(x: &mut [Vec<f32>], deltas: Vec<Vec<f32>>) {
     for (row, delta) in x.iter_mut().zip(deltas) {
         for (value, update) in row.iter_mut().zip(delta) {
             *value += update;

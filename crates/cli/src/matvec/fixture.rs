@@ -74,6 +74,17 @@ fn encode(codes: &[u8], format: WeightFormat, out: &mut Vec<u8>) {
                 }
             }
         }
+        WeightFormat::Q5_1 => {
+            // Scale one and minimum -8; codes below 16 leave the high mask empty.
+            for block in codes.as_chunks::<32>().0 {
+                out.extend(0x3c00_u16.to_le_bytes());
+                out.extend(0xc800_u16.to_le_bytes());
+                out.extend([0; 4]);
+                for i in 0..16 {
+                    out.push(block[i] | block[i + 16] << 4);
+                }
+            }
+        }
         WeightFormat::Q8_0 => {
             for block in codes.as_chunks::<32>().0 {
                 out.extend(0x3c00_u16.to_le_bytes());

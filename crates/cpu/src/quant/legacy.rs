@@ -1,5 +1,5 @@
-//! GGML's original block formats: Q4_0, Q5_0 and Q8_0, 32 weights per
-//! block with one binary16 scale.
+//! GGML's original block formats: Q4_0, Q5_0, Q5_1 and Q8_0, 32 weights
+//! per block with one binary16 scale, and in Q5_1 a binary16 minimum.
 
 use super::blocks_decode;
 use super::blocks_dot;
@@ -62,15 +62,26 @@ pub(crate) fn decode_q4_0(row: &[u8], output: &mut [f32]) {
 #[inline]
 fn q5_0_values(block: &[u8; 22]) -> [f32; 32] {
     let d = half(block);
-    let high = u32::from_le_bytes([block[2], block[3], block[4], block[5]]);
-    let mut values = [0.0; 32];
-    for (j, &pair) in block[6..].iter().enumerate() {
-        let lo = (pair & 15) | (((high >> j) & 1) as u8) << 4;
-        let hi = (pair >> 4) | (((high >> (j + 16)) & 1) as u8) << 4;
-        values[j] = (f32::from(lo) - 16.0) * d;
-        values[j + 16] = (f32::from(hi) - 16.0) * d;
+    five_bit_codes(&block[2..]).map(|code| (f32::from(code) - 16.0) * d)
+}
+
+/// Q5_1: Q5_0's codes after a scale and a minimum: value = scale * code +
+/// minimum.
+#[inline]
+fn q5_1_values(block: &[u8; 24]) -> [f32; 32] {
+    let (d, min) = (half(block), half(&block[2..]));
+    five_bit_codes(&block[4..]).map(|code| f32::from(code) * d + min)
+}
+
+#[inline]
+fn five_bit_codes(packed: &[u8]) -> [u8; 32] {
+    let high = u32::from_le_bytes([packed[0], packed[1], packed[2], packed[3]]);
+    let mut codes = [0; 32];
+    for (j, &pair) in packed[4..].iter().enumerate() {
+        codes[j] = (pair & 15) | (((high >> j) & 1) as u8) << 4;
+        codes[j + 16] = (pair >> 4) | (((high >> (j + 16)) & 1) as u8) << 4;
     }
-    values
+    codes
 }
 
 /// Q8_0: a binary16 scale and 32 signed bytes.
@@ -88,6 +99,14 @@ pub(crate) fn q5_0_scalar(row: &[u8], input: &[f32]) -> f32 {
     blocks_dot(row, input, false, q5_0_values)
 }
 
+pub(crate) fn q5_1_lanes(row: &[u8], input: &[f32]) -> f32 {
+    blocks_dot(row, input, true, q5_1_values)
+}
+
+pub(crate) fn q5_1_scalar(row: &[u8], input: &[f32]) -> f32 {
+    blocks_dot(row, input, false, q5_1_values)
+}
+
 pub(crate) fn q8_0_lanes(row: &[u8], input: &[f32]) -> f32 {
     blocks_dot(row, input, true, q8_0_values)
 }
@@ -98,6 +117,10 @@ pub(crate) fn q8_0_scalar(row: &[u8], input: &[f32]) -> f32 {
 
 pub(crate) fn decode_q5_0(row: &[u8], output: &mut [f32]) {
     blocks_decode(row, output, q5_0_values);
+}
+
+pub(crate) fn decode_q5_1(row: &[u8], output: &mut [f32]) {
+    blocks_decode(row, output, q5_1_values);
 }
 
 pub(crate) fn decode_q8_0(row: &[u8], output: &mut [f32]) {

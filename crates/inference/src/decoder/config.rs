@@ -1,4 +1,6 @@
-use crate::{Result, decoder::hybrid::settings::Settings, decoder::math::RopeLayout};
+use crate::{
+    Result, decoder::gemma, decoder::hybrid::settings::Settings, decoder::math::RopeLayout,
+};
 use libellula_gguf::{Index, ModelMetadata};
 
 // A dense pre-norm decoder with an explicit head width. The attention
@@ -35,6 +37,8 @@ pub(crate) struct Config {
     pub logit_cap: Option<f32>,
     /// Settings of the hybrid Qwen4 decoder.
     pub hybrid: Option<Settings>,
+    /// Settings of the Gemma 4 decoder.
+    pub gemma: Option<gemma::Settings>,
     original_context: usize,
     temperature: f32,
 }
@@ -44,7 +48,14 @@ impl Config {
         let arch = index.architecture.as_deref().unwrap_or_default();
         if !matches!(
             arch,
-            "mistral3" | "llama" | "muse-glimmer" | "qwen2" | "qwen3" | "qwen3moe" | "qwen4exp"
+            "gemma4"
+                | "mistral3"
+                | "llama"
+                | "muse-glimmer"
+                | "qwen2"
+                | "qwen3"
+                | "qwen3moe"
+                | "qwen4exp"
         ) {
             return Err(format!("unsupported decoder architecture {arch:?}").into());
         }
@@ -52,7 +63,8 @@ impl Config {
         let int = |k: &str| meta.integers.get(&key(k)).copied().map(|x| x as usize);
         let float = |k: &str, default| meta.floats.get(&key(k)).copied().unwrap_or(default);
         let hybrid = arch == "qwen4exp";
-        let moe = hybrid || arch == "qwen3moe";
+        let gemma = arch == "gemma4";
+        let moe = hybrid || arch == "qwen3moe" || (gemma && int("expert_count").is_some());
         let prediction_blocks = int("nextn_predict_layers").unwrap_or(0);
         let layers = int("block_count")
             .unwrap_or(0)
@@ -66,10 +78,24 @@ impl Config {
             }
             int("expert_feed_forward_length").unwrap_or(0)
         } else {
+            0
+        };
+        // Gemma 4 layers have a dense block next to the experts.
+        let hidden = if gemma || !moe {
             int("feed_forward_length").unwrap_or(0)
+        } else {
+            hidden
         };
         let heads = int("attention.head_count").unwrap_or(0);
-        let kv_heads = int("attention.head_count_kv").unwrap_or(heads);
+        let gemma = if gemma {
+            Some(gemma::Settings::parse(index, meta, layers, heads)?)
+        } else {
+            None
+        };
+        let kv_heads = match &gemma {
+            Some(gemma) => gemma.kv_heads(),
+            None => int("attention.head_count_kv").unwrap_or(heads),
+        };
         let context = int("context_length").unwrap_or(0);
         let width = int("attention.key_length").unwrap_or(dim / heads.max(1));
         let rotary = int("rope.dimension_count").unwrap_or(width);
@@ -111,7 +137,7 @@ impl Config {
             || (rotary != width && !hybrid)
             || rotary > width
             || !rotary.is_multiple_of(2)
-            || (sliding != 0 && !glimmer)
+            || (sliding != 0 && !glimmer && gemma.is_none())
             || !logit_scale.is_finite()
             || logit_cap.is_some_and(|cap| !cap.is_finite() || cap < 0.0)
             || !eps.is_finite()
@@ -194,6 +220,7 @@ impl Config {
             } else {
                 None
             },
+            gemma,
             original_context,
             temperature,
         })
@@ -204,6 +231,9 @@ impl Config {
         if let Some(hybrid) = &self.hybrid {
             return hybrid.vectors(self.dim, self.width);
         }
+        if let Some(gemma) = &self.gemma {
+            return gemma.vectors(self.dim, self.width, self.experts);
+        }
         let pairs = 2 * self.layers as u128;
         let blocks = pairs * (1 + u128::from(self.glimmer));
         let biases = (self.heads + 2 * self.kv_heads) as u128 * self.width as u128;
@@ -212,8 +242,16 @@ impl Config {
             + self.layers as u128 * biases * u128::from(self.qkv_bias)
     }
 
+    /// Keys per position in the KV caches of all layers.
+    pub fn kv_width(&self) -> usize {
+        self.gemma.as_ref().map_or_else(
+            || self.kv_heads * self.width * self.cached_layers(),
+            gemma::Settings::kv_width,
+        )
+    }
+
     /// Layers with a KV cache.
-    pub fn cached_layers(&self) -> usize {
+    fn cached_layers(&self) -> usize {
         self.hybrid.as_ref().map_or(self.layers, |h| {
             h.linear_layers.iter().filter(|&&linear| !linear).count()
         })
@@ -226,6 +264,9 @@ impl Config {
             // n-gram layer and table, and the output mixer.
             let full = self.cached_layers();
             return 14 * self.layers + 10 * full + 7 * (self.layers - full) + 7 + 3;
+        }
+        if let Some(gemma) = &self.gemma {
+            return gemma.tensors(self.experts);
         }
         let layer = 9
             + usize::from(self.experts > 0)

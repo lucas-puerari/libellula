@@ -1,4 +1,4 @@
-//! Q5_0, Q8_0, Q2_K, Q3_K and Q5_K blocks built from known codes following
+//! Q5_0, Q5_1, Q8_0, Q2_K, Q3_K and Q5_K blocks built from known codes following
 //! the GGML layouts. Decoding must be exact; dot products must match f64 sums.
 use libellula_core::{Matrix, WeightFormat};
 use libellula_cpu::{Kernel, decode_row, matvec_with_kernel};
@@ -21,6 +21,15 @@ fn q5_0_block(seed: usize) -> (Vec<u8>, Vec<f32>) {
         block,
         codes.iter().map(|&c| (c as f32 - 16.0) * d).collect(),
     )
+}
+
+fn q5_1_block(seed: usize) -> (Vec<u8>, Vec<f32>) {
+    let (min_bits, min) = SCALES[(seed + 1) % 4];
+    let (_, d) = SCALES[seed % 4];
+    let (mut block, centered) = q5_0_block(seed);
+    block.splice(2..2, min_bits.to_le_bytes());
+    // Q5_0 subtracts 16 scales from the same codes.
+    (block, centered.iter().map(|v| v + 16.0 * d + min).collect())
 }
 
 fn q8_0_block(seed: usize) -> (Vec<u8>, Vec<f32>) {
@@ -133,8 +142,9 @@ fn q3_k_block(seed: usize) -> (Vec<u8>, Vec<f32>) {
 #[test]
 fn new_formats_decode_exactly_and_dot_like_f64_in_both_orders() {
     type Builder = fn(usize) -> (Vec<u8>, Vec<f32>);
-    let cases: [(WeightFormat, usize, Builder); 5] = [
+    let cases: [(WeightFormat, usize, Builder); 6] = [
         (WeightFormat::Q5_0, 32, q5_0_block),
+        (WeightFormat::Q5_1, 32, q5_1_block),
         (WeightFormat::Q8_0, 32, q8_0_block),
         (WeightFormat::Q2K, 256, q2_k_block),
         (WeightFormat::Q3K, 256, q3_k_block),

@@ -12,8 +12,8 @@ pub(crate) mod settings;
 
 use crate::Result;
 use crate::decoder::config::Config;
-use crate::decoder::layer::{Ffn, attention, swiglu_ffn};
-use crate::decoder::math::{KvCache, dot, rms_norm, rms_norm_heads, rotate, sigmoid, silu};
+use crate::decoder::layer::{Ffn, attention, gated_ffn};
+use crate::decoder::math::{KvCache, dot, rms_norm, rms_norm_heads, rotate, sigmoid, silu, swiglu};
 use crate::weights::source::Source;
 use crate::weights::{Projection, Runtime, Weights, apply_shared};
 use linear::Linear;
@@ -152,8 +152,8 @@ impl<'a> Layer<'a> {
         add_streams(x, &output, &scatter);
 
         let (mixed, scatter) = self.ffn_mixer.mix(runtime, c, x)?;
-        let mut output = self.ffn.apply(runtime, &mixed, c.dim)?;
-        let shared = swiglu_ffn(runtime, &mut self.shared, &mixed)?;
+        let mut output = self.ffn.apply(runtime, &mixed)?;
+        let shared = gated_ffn(runtime, &mut self.shared, &mixed, swiglu)?;
         for ((output, shared), input) in output.iter_mut().zip(shared).zip(&mixed) {
             let gate = sigmoid(dot(&self.shared_gate, input));
             for (o, v) in output.iter_mut().zip(shared) {

@@ -63,6 +63,7 @@ fn small_cache_respects_budget_while_streaming_remaining_packed_weights() {
     for case in [
         "q4_0",
         "q5_0",
+        "q5_1",
         "q8_0",
         "q5_k",
         "q2_k",

@@ -20,6 +20,17 @@ pub fn swiglu(gate: &mut [f32], up: &[f32]) {
     }
 }
 
+/// Replace the gate projection with GELU(gate) times the up projection.
+/// This is the tanh approximation: `(1 + tanh(y)) / 2` is `sigmoid(2y)`.
+pub fn gelu_glu(gate: &mut [f32], up: &[f32]) {
+    assert_eq!(gate.len(), up.len());
+    let root = std::f32::consts::FRAC_2_PI.sqrt();
+    for (v, &u) in gate.iter_mut().zip(up) {
+        let x = *v;
+        *v = x * sigmoid(2.0 * root * (x + 0.044_715 * x * x * x)) * u;
+    }
+}
+
 /// Mixture-of-experts gating: softmax over all experts, the `used` most
 /// probable in descending order (ties to the lower index), renormalized
 /// to sum to one.

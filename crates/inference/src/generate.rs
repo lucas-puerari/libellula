@@ -21,22 +21,21 @@ fn encode(
     match prompt {
         Prompt::Ids(ids) => Ok((ids.to_vec(), None)),
         Prompt::Text(text) => {
-            let pre = meta.strings.get("tokenizer.ggml.pre").map(String::as_str);
-            if meta.tokens.len() != vocab
-                || meta.strings.get("tokenizer.ggml.model").map(String::as_str) != Some("gpt2")
-                || !matches!(pre, Some("tekken" | "qwen2" | "qwen4" | "inkling2"))
-            {
-                return Err(Request(
-                    "text requires a matching Tekken, Qwen or GPT-4o vocabulary, use --ids for raw tokens"
-                        .into(),
-                ));
-            }
-            let tokenizer = match pre {
-                Some("qwen2") => Tokenizer::new_qwen2(meta.tokens, meta.merges)?,
-                Some("qwen4") => Tokenizer::new_qwen4(meta.tokens, meta.merges)?,
-                Some("inkling2") => Tokenizer::new_gpt4o(meta.tokens, meta.merges)?,
-                _ => Tokenizer::new(meta.tokens, meta.merges)?,
+            let string = |key: &str| meta.strings.get(key).map(String::as_str);
+            let build = match (string("tokenizer.ggml.model"), string("tokenizer.ggml.pre")) {
+                _ if meta.tokens.len() != vocab => None,
+                (Some("gemma4"), _) => Some(Tokenizer::new_gemma as fn(_, _) -> _),
+                (Some("gpt2"), Some("tekken")) => Some(Tokenizer::new as _),
+                (Some("gpt2"), Some("qwen2")) => Some(Tokenizer::new_qwen2 as _),
+                (Some("gpt2"), Some("qwen4")) => Some(Tokenizer::new_qwen4 as _),
+                (Some("gpt2"), Some("inkling2")) => Some(Tokenizer::new_gpt4o as _),
+                _ => None,
             };
+            let build = build.ok_or(Request(
+                "text requires a matching Tekken, Qwen, GPT-4o or Gemma vocabulary, use --ids for raw tokens"
+                    .into(),
+            ))?;
+            let tokenizer: Tokenizer = build(meta.tokens, meta.merges)?;
             let mut ids = tokenizer.encode(text)?;
             if meta.integers.get("tokenizer.ggml.add_bos_token") == Some(&1) {
                 let bos = *meta
@@ -83,6 +82,14 @@ fn preload_order(c: &Config, tensors: &HashMap<&str, &Tensor>, head: &str) -> Ve
         ] {
             spans.extend(tensor(part).map(|t| span(t)));
         }
+        if let [Some(gate_up), Some(down)] = ["ffn_gate_up_exps", "ffn_down_exps"].map(tensor) {
+            // Two matrices per expert, then its down projection.
+            let halves: Vec<_> = expert_spans(gate_up, 2 * c.experts).collect();
+            for (pair, d) in halves.chunks(2).zip(expert_spans(down, c.experts)) {
+                spans.extend(pair);
+                spans.push(d);
+            }
+        }
         if let [Some(gate), Some(up), Some(down)] =
             ["ffn_gate_exps", "ffn_up_exps", "ffn_down_exps"].map(tensor)
         {
@@ -112,7 +119,7 @@ fn budget(
     let d = c.dim as u128;
     let kv = c.kv_heads as u128 * c.width as u128;
     let q = c.heads as u128 * c.width as u128;
-    let cache = 2 * kv * capacity as u128 * c.cached_layers() as u128;
+    let cache = 2 * c.kv_width() as u128 * capacity as u128;
     let norms = c.norm_values();
     let scratch = 4 * d
         + 2 * q

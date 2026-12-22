@@ -65,6 +65,9 @@ pub fn model(case: &str) -> NamedTempFile {
     if let Some(variant) = case.strip_prefix("muse-glimmer:") {
         return glimmer(variant);
     }
+    if let Some(variant) = case.strip_prefix("gemma4:") {
+        return gemma(variant);
+    }
     if let Some(variant) = case.strip_prefix("qwen4exp:") {
         return hybrid(variant);
     }
@@ -180,6 +183,7 @@ pub fn model(case: &str) -> NamedTempFile {
             "q4_k" => 12,
             "q6_k" => 14,
             "q5_0" => 6,
+            "q5_1" => 7,
             "q8_0" => 8,
             "q5_k" => 13,
             "q2_k" => 10,
@@ -291,6 +295,151 @@ fn glimmer(case: &str) -> NamedTempFile {
             tensor(&format!("blk.{layer}.{part}.weight"), dims, base, scale);
         }
     }
+    m.save()
+}
+
+// A Gemma 4 decoder with random weights: two layers over the last four
+// positions, then one over everything whose keys are also its values.
+// Cases starting with "fused" or "split" add experts.
+fn gemma(case: &str) -> NamedTempFile {
+    let arch = "gemma4";
+    let experts = case.starts_with("fused") || case.starts_with("split");
+    let mut m = Fixture::default();
+    m.text("general.architecture", arch);
+    for (name, value) in [
+        ("block_count", 3u32),
+        ("context_length", 128),
+        ("embedding_length", 8),
+        ("feed_forward_length", 12),
+        ("vocab_size", 8),
+        ("attention.head_count", 4),
+        ("attention.key_length", 8),
+        ("attention.value_length", 8),
+        ("attention.key_length_swa", 4),
+        ("attention.value_length_swa", 4),
+        ("rope.dimension_count", 8),
+        ("rope.dimension_count_swa", 4),
+        (
+            "attention.sliding_window",
+            if case == "window" { 0 } else { 4 },
+        ),
+        ("attention.shared_kv_layers", u32::from(case == "shared")),
+        ("embedding_length_per_layer_input", 0),
+    ] {
+        m.key(&format!("{arch}.{name}"), 4);
+        m.meta.extend(value.to_le_bytes());
+    }
+    if experts {
+        for (name, value) in [
+            ("expert_count", 4u32),
+            ("expert_used_count", 2),
+            ("expert_feed_forward_length", 6),
+        ] {
+            m.key(&format!("{arch}.{name}"), 4);
+            m.meta.extend(value.to_le_bytes());
+        }
+    }
+    for (name, value) in [
+        ("rope.freq_base", 1e6f32),
+        ("rope.freq_base_swa", 1e4),
+        ("attention.layer_norm_rms_epsilon", 1e-6),
+        ("final_logit_softcapping", 4.),
+    ] {
+        m.key(&format!("{arch}.{name}"), 6);
+        m.meta.extend(value.to_le_bytes());
+    }
+    m.key(&format!("{arch}.attention.sliding_window_pattern"), 9);
+    m.meta.extend(7u32.to_le_bytes());
+    let pattern = &[1, 1, 0][usize::from(case == "pattern")..];
+    m.meta.extend((pattern.len() as u64).to_le_bytes());
+    m.meta.extend(pattern);
+    // One count for every layer, or one per layer.
+    let kv_heads = if case == "scalar" { [2; 3] } else { [2, 2, 1] };
+    if case == "scalar" {
+        m.key(&format!("{arch}.attention.head_count_kv"), 4);
+        m.meta.extend(2u32.to_le_bytes());
+    } else {
+        m.key(&format!("{arch}.attention.head_count_kv"), 9);
+        m.meta.extend(5u32.to_le_bytes());
+        m.meta.extend(3u64.to_le_bytes());
+        for heads in kv_heads {
+            m.meta.extend((heads as u32).to_le_bytes());
+        }
+    }
+    if case == "text" {
+        m.text("tokenizer.ggml.model", "gemma4");
+        for (name, words) in [
+            (
+                "tokens",
+                &["a", "b", "▁", "▁a", "\n", "\n\n", "<0xC3>", "<0xA8>"][..],
+            ),
+            ("merges", &["▁ a"]),
+        ] {
+            m.key(&format!("tokenizer.ggml.{name}"), 9);
+            m.meta.extend(8u32.to_le_bytes());
+            m.meta.extend((words.len() as u64).to_le_bytes());
+            for word in words {
+                string(&mut m.meta, word);
+            }
+        }
+    } else {
+        m.text("tokenizer.ggml.model", "no_vocab");
+    }
+    let mut random = Random(5);
+    let mut tensor = |name: &str, dims: &[u64], base: f32, scale: f32| {
+        let values = random.values(dims.iter().product(), base, scale);
+        m.tensor(name, dims, 0, &values);
+    };
+    tensor("token_embd.weight", &[8, 8], 0., 0.5);
+    tensor("output_norm.weight", &[8], 1., 0.3);
+    for (layer, kv) in kv_heads.into_iter().enumerate() {
+        let width = if layer < 2 { 4 } else { 8 };
+        for (part, dims, base, scale) in [
+            ("attn_norm.weight", &[8][..], 1., 0.3),
+            ("post_attention_norm.weight", &[8], 1., 0.3),
+            ("ffn_norm.weight", &[8], 1., 0.3),
+            ("post_ffw_norm.weight", &[8], 1., 0.3),
+            ("layer_output_scale.weight", &[1], 0.8, 0.1),
+            ("attn_q_norm.weight", &[width], 1., 0.3),
+            ("attn_k_norm.weight", &[width], 1., 0.3),
+            ("attn_q.weight", &[8, 4 * width], 0., 1.),
+            ("attn_k.weight", &[8, kv * width], 0., 1.),
+            ("attn_v.weight", &[8, kv * width], 0., 1.),
+            ("attn_output.weight", &[4 * width, 8], 0., 1.),
+            ("ffn_gate.weight", &[8, 12], 0., 1.),
+            ("ffn_up.weight", &[8, 12], 0., 1.),
+            ("ffn_down.weight", &[12, 8], 0., 1.),
+        ] {
+            if layer < 2 || part != "attn_v.weight" {
+                tensor(&format!("blk.{layer}.{part}"), dims, base, scale);
+            }
+        }
+        if !experts {
+            continue;
+        }
+        for (part, dims, base, scale) in [
+            ("pre_ffw_norm_2.weight", &[8][..], 1., 0.3),
+            ("post_ffw_norm_1.weight", &[8], 1., 0.3),
+            ("post_ffw_norm_2.weight", &[8], 1., 0.3),
+            ("ffn_gate_inp.scale", &[8], 2., 0.5),
+            ("ffn_gate_inp.weight", &[8, 4], 0., 1.),
+            ("ffn_down_exps.scale", &[4], 1., 0.5),
+            ("ffn_down_exps.weight", &[6, 8, 4], 0., 1.),
+        ] {
+            tensor(&format!("blk.{layer}.{part}"), dims, base, scale);
+        }
+        if case.starts_with("fused") {
+            let name = format!("blk.{layer}.ffn_gate_up_exps.weight");
+            tensor(&name, &[8, 12, 4], 0., 1.);
+        } else {
+            for part in ["gate", "up"] {
+                let name = format!("blk.{layer}.ffn_{part}_exps.weight");
+                tensor(&name, &[8, 6, 4], 0., 1.);
+            }
+        }
+    }
+    // The first half of the full-attention heads' pairs rotates.
+    m.tensor("rope_freqs.weight", &[4], 0, &[1., 1., 1e30, 1e30]);
     m.save()
 }
 

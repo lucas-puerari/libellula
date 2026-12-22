@@ -111,3 +111,23 @@ fn qwen4_keeps_combining_marks_with_their_word() {
     assert_eq!(t.encode("a\u{301}").unwrap(), [6]);
     assert_eq!(t.encode("a's11").unwrap(), [0, 7, 3, 3]);
 }
+
+#[test]
+fn gemma_merges_characters_across_words_and_falls_back_to_bytes() {
+    let tokens = [
+        "a", "b", "▁", "▁a", "a▁a", "\n", "\n\n", "<0x0A>", "<0xC3>", "<0xA8>", "<0x5>", "<0xZZ>",
+    ];
+    let merges = ["▁ a", "a ▁a"];
+    let strings = |ts: &[&str]| ts.iter().map(|t| t.to_string()).collect();
+    let t = Tokenizer::new_gemma(strings(&tokens), strings(&merges)).unwrap();
+    // "a a" is one token although it spans two words.
+    let text = "a ab\n\n b\nè";
+    let ids = t.encode(text).unwrap();
+    assert_eq!(ids, [4, 1, 6, 2, 1, 5, 8, 9]);
+    assert_eq!(t.decode(&ids).unwrap(), text);
+    // Three line breaks have no token of their own and no merge.
+    assert_eq!(t.encode("\n\n\n").unwrap(), [5, 5, 5]);
+    // Neither "c" nor its byte is in the vocabulary.
+    assert!(t.encode("c").is_err());
+    assert!(Tokenizer::new_gemma(Vec::new(), Vec::new()).is_err());
+}

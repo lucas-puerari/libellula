@@ -105,8 +105,21 @@ impl<'a> Weights<'a> {
         rows: usize,
         count: usize,
     ) -> Result<Vec<Projection<'a>>> {
-        let tensor = self.tensor(name, &[cols as u64, rows as u64, count as u64])?;
-        expert_spans(tensor, count)
+        self.expert_parts(name, cols, rows, count, 1)
+    }
+
+    /// Like `experts`, for a tensor that stacks `parts` matrices of `rows`
+    /// rows per expert: all parts of the first expert, then the next.
+    pub fn expert_parts(
+        &self,
+        name: &str,
+        cols: usize,
+        rows: usize,
+        count: usize,
+        parts: usize,
+    ) -> Result<Vec<Projection<'a>>> {
+        let tensor = self.tensor(name, &[cols as u64, (rows * parts) as u64, count as u64])?;
+        expert_spans(tensor, count * parts)
             .map(|(offset, bytes)| {
                 let expert = Tensor {
                     offset,
@@ -127,6 +140,7 @@ impl<'a> Weights<'a> {
             Dtype::Bf16 => WeightFormat::Bf16,
             Dtype::Q4_0 => WeightFormat::Q4_0,
             Dtype::Q5_0 => WeightFormat::Q5_0,
+            Dtype::Q5_1 => WeightFormat::Q5_1,
             Dtype::Q8_0 => WeightFormat::Q8_0,
             Dtype::Q2K => WeightFormat::Q2K,
             Dtype::Q3K => WeightFormat::Q3K,

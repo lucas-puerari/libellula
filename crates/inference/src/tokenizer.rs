@@ -1,4 +1,5 @@
-//! Tekken, Qwen2, Qwen4 and GPT-4o pre-tokenization with ranked byte-pair merges from a GPT-2 GGUF.
+//! Ranked pair merges from a GGUF vocabulary: over bytes, after Tekken,
+//! Qwen2, Qwen4 or GPT-4o pre-tokenization, or over characters for Gemma 4.
 use regex::Regex;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
@@ -50,6 +51,19 @@ static GPT4O: LazyLock<Regex> = LazyLock::new(|| {
     .expect("valid GPT-4o expression")
 });
 
+// Gemma 4 merges across words and only separates runs of line breaks.
+static GEMMA: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(?:\n+|[^\n]+)").expect("valid Gemma expression"));
+
+/// What a Gemma vocabulary writes for a space.
+const SPACE: char = '\u{2581}';
+
+/// The byte of a Gemma token such as `<0x0A>`.
+fn byte_token(token: &str) -> Option<u8> {
+    let hex = token.strip_prefix("<0x")?.strip_suffix('>')?;
+    (hex.len() == 2).then(|| u8::from_str_radix(hex, 16).ok())?
+}
+
 // GGUF maps bytes outside the printable ranges onto consecutive characters
 // starting at U+0100. A single token can end inside a UTF-8 code point.
 fn byte(symbol: char) -> Result<u8, String> {
@@ -77,6 +91,9 @@ pub struct Tokenizer {
     pairs: HashMap<(u32, u32), (usize, u32)>,
     /// Tokens by content, when a piece that is a token skips the merges.
     whole: Option<HashMap<Vec<u8>, u32>>,
+    /// Tokens of one character, when merges start from characters. The
+    /// bytes of a character without one become byte tokens.
+    chars: Option<HashMap<char, u32>>,
 }
 
 impl Tokenizer {
@@ -101,6 +118,35 @@ impl Tokenizer {
         Self::with_pieces(tokens, merges, &QWEN4).map(Self::prefer_whole)
     }
 
+    /// Use Gemma 4's vocabulary: UTF-8 tokens with `SPACE` for spaces, byte
+    /// tokens for other characters, and whole tokens for line breaks.
+    pub fn new_gemma(tokens: Vec<String>, merges: Vec<String>) -> Result<Self, String> {
+        let mut single = [None; 256];
+        let mut chars = HashMap::new();
+        let mut breaks = HashMap::new();
+        for (token, id) in tokens.iter().zip(0..) {
+            if token.bytes().all(|b| b == b'\n') {
+                breaks.insert(token.clone().into_bytes(), id);
+            }
+            let mut symbols = token.chars();
+            if let Some(b) = byte_token(token) {
+                single[usize::from(b)] = Some(id);
+            } else if let (Some(symbol), None) = (symbols.next(), symbols.next()) {
+                chars.insert(symbol, id);
+            }
+        }
+        let mut gemma = Self::build(tokens, merges, &GEMMA, |token| {
+            Ok(match byte_token(token) {
+                Some(b) => vec![b],
+                None => token.replace(SPACE, " ").into_bytes(),
+            })
+        })?;
+        gemma.whole = Some(breaks);
+        gemma.single = single;
+        gemma.chars = Some(chars);
+        Ok(gemma)
+    }
+
     fn prefer_whole(mut self) -> Self {
         self.whole = Some(self.bytes.iter().cloned().zip(0..).collect());
         self
@@ -111,6 +157,18 @@ impl Tokenizer {
         tokens: Vec<String>,
         merges: Vec<String>,
         pieces: &'static Regex,
+    ) -> Result<Self, String> {
+        Self::build(tokens, merges, pieces, |token| {
+            token.chars().map(byte).collect()
+        })
+    }
+
+    /// `raw` gives the bytes a token stands for.
+    fn build(
+        tokens: Vec<String>,
+        merges: Vec<String>,
+        pieces: &'static Regex,
+        raw: impl Fn(&str) -> Result<Vec<u8>, String>,
     ) -> Result<Self, String> {
         if tokens.is_empty() {
             return Err("empty vocabulary".into());
@@ -123,7 +181,7 @@ impl Tokenizer {
             if token.is_empty() || id as usize != i || ids.insert(token.as_str(), id).is_some() {
                 return Err("invalid or duplicate vocabulary entry".into());
             }
-            let raw = token.chars().map(byte).collect::<Result<Vec<_>, _>>()?;
+            let raw = raw(token)?;
             if let [b] = raw.as_slice() {
                 single[usize::from(*b)] = Some(id);
             }
@@ -150,6 +208,7 @@ impl Tokenizer {
             single,
             pairs,
             whole: None,
+            chars: None,
         })
     }
 
@@ -166,8 +225,9 @@ impl Tokenizer {
                     end -= last;
                 }
             }
-            let raw = &text.as_bytes()[..end];
-            match self.whole.as_ref().and_then(|words| words.get(raw)) {
+            let raw = &text[..end];
+            let words = self.whole.as_ref();
+            match words.and_then(|words| words.get(raw.as_bytes())) {
                 Some(&id) => ids.push(id),
                 None => self.merge(raw, &mut ids)?,
             }
@@ -176,17 +236,34 @@ impl Tokenizer {
         Ok(ids)
     }
 
-    fn merge(&self, raw: &[u8], ids: &mut Vec<u32>) -> Result<(), String> {
+    fn merge(&self, text: &str, ids: &mut Vec<u32>) -> Result<(), String> {
         // Linked indices avoid shifting a whole word on each merge. The heap
         // breaks equal ranks left to right, and stale candidates are skipped.
-        let mut nodes = Vec::with_capacity(raw.len());
-        for (i, &b) in raw.iter().enumerate() {
-            let id = self.single[usize::from(b)].ok_or_else(|| format!("missing byte {b}"))?;
+        let mut nodes = Vec::with_capacity(text.len());
+        let mut push = |id| {
+            let i = nodes.len();
             nodes.push(Node {
                 id,
                 prev: i.saturating_sub(1),
                 next: i + 1,
             });
+        };
+        let byte = |b: u8| self.single[usize::from(b)].ok_or_else(|| format!("missing byte {b}"));
+        if let Some(chars) = &self.chars {
+            for symbol in text.chars() {
+                let written = if symbol == ' ' { SPACE } else { symbol };
+                if let Some(&id) = chars.get(&written) {
+                    push(id);
+                } else {
+                    for &b in symbol.encode_utf8(&mut [0; 4]).as_bytes() {
+                        push(byte(b)?);
+                    }
+                }
+            }
+        } else {
+            for &b in text.as_bytes() {
+                push(byte(b)?);
+            }
         }
         let mut queue = BinaryHeap::new();
         let rank_at = |nodes: &[Node], i: usize| {

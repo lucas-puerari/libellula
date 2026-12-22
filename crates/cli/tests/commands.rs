@@ -118,6 +118,7 @@ fn measures_all_layouts_on_both_sources_and_exports_every_sample() {
             ("bf16", 512),
             ("q4_0", 144),
             ("q5_0", 176),
+            ("q5_1", 192),
             ("q8_0", 272),
             ("q5_k", 176),
             ("q2_k", 84),
