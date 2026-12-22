@@ -25,6 +25,7 @@ fn stream(ram: bool, capacity: usize) -> BenchResult<Box<dyn Stream>> {
 
 // Code q represents q - 8. GGML stores two halves in each byte, whereas
 // affine weights store consecutive pairs. Scales are one in every format.
+// Q2_K codes stay below 4 and Q3_K codes in 4..12; see `representable`.
 fn encode(codes: &[u8], format: WeightFormat, out: &mut Vec<u8>) {
     out.clear();
     match format {
@@ -77,6 +78,37 @@ fn encode(codes: &[u8], format: WeightFormat, out: &mut Vec<u8>) {
             for block in codes.as_chunks::<32>().0 {
                 out.extend(0x3c00_u16.to_le_bytes());
                 out.extend(block.iter().map(|&q| q.wrapping_sub(8)));
+            }
+        }
+        WeightFormat::Q2K => {
+            // Scale one and minimum eight in every group.
+            for block in codes.as_chunks::<256>().0 {
+                let mut qs = [0_u8; 64];
+                for (i, &q) in block.iter().enumerate() {
+                    let (first, shift) = two_bit_codes(i / 16);
+                    qs[first + i % 16] |= q << shift;
+                }
+                out.extend([0x81; 16]);
+                out.extend(qs);
+                out.extend([0, 60, 0, 60]);
+            }
+        }
+        WeightFormat::Q3K => {
+            // Signed value q - 8 is stored as q - 4: two low bits and a high bit.
+            // Every group scale is 33, which Q3_K reads as 33 - 32 = 1.
+            for block in codes.as_chunks::<256>().0 {
+                let (mut high, mut qs) = ([0_u8; 32], [0_u8; 64]);
+                for (i, &q) in block.iter().enumerate() {
+                    let (g, stored) = (i / 16, q - 4);
+                    let (first, shift) = two_bit_codes(g);
+                    qs[first + i % 16] |= (stored & 3) << shift;
+                    high[16 * (g % 2) + i % 16] |= (stored >> 2) << (4 * (g / 8) + (g % 8) / 2);
+                }
+                out.extend(high);
+                out.extend(qs);
+                out.extend([0x11; 8]);
+                out.extend([0xaa; 4]);
+                out.extend([0, 60]);
             }
         }
         WeightFormat::Q5K => {
@@ -138,6 +170,21 @@ fn encode(codes: &[u8], format: WeightFormat, out: &mut Vec<u8>) {
     }
 }
 
+/// The first byte and bit shift of group `g`'s 2-bit codes in Q2_K and Q3_K.
+fn two_bit_codes(g: usize) -> (usize, usize) {
+    (32 * (g / 8) + 16 * (g % 2), 2 * ((g % 8) / 2))
+}
+
+/// A pseudo-random code from the top bits of `state` that `format` can
+/// represent exactly: 0..4 for Q2_K, 4..12 for Q3_K and 0..16 otherwise.
+fn representable(format: WeightFormat, state: u32) -> u8 {
+    match format {
+        WeightFormat::Q2K => (state >> 30) as u8,
+        WeightFormat::Q3K => 4 + (state >> 29) as u8,
+        _ => (state >> 28) as u8,
+    }
+}
+
 impl Fixture {
     pub(super) fn generate(plan: MatVecPlan, ram: bool) -> BenchResult<(Self, Vec<f32>)> {
         let matrix = plan.matrix();
@@ -165,7 +212,7 @@ impl Fixture {
             let mut sum = 0.0;
             for (code, x) in codes.iter_mut().zip(&input) {
                 state = state.wrapping_mul(1664525).wrapping_add(1013904223);
-                *code = (state >> 28) as u8;
+                *code = representable(plan.format(), state);
                 sum += (f32::from(*code) - 8.0) * x;
             }
             expected.push(sum);

@@ -176,6 +176,8 @@ pub fn model(case: &str) -> NamedTempFile {
             "q5_0" => 6,
             "q8_0" => 8,
             "q5_k" => 13,
+            "q2_k" => 10,
+            "q3_k" => 11,
             _ => 0,
         };
         m.tensor("blk.0.ffn_down.weight", &[256, 4], dtype, &down);

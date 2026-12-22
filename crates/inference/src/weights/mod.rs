@@ -116,6 +116,8 @@ impl<'a> Weights<'a> {
             Dtype::Q4_0 => WeightFormat::Q4_0,
             Dtype::Q5_0 => WeightFormat::Q5_0,
             Dtype::Q8_0 => WeightFormat::Q8_0,
+            Dtype::Q2K => WeightFormat::Q2K,
+            Dtype::Q3K => WeightFormat::Q3K,
             Dtype::Q4K => WeightFormat::Q4K,
             Dtype::Q5K => WeightFormat::Q5K,
             Dtype::Q6K => WeightFormat::Q6K,

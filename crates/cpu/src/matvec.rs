@@ -7,8 +7,7 @@ use super::{ComputeError, quant};
 use libellula_core::{MatVecPlan, WeightFormat};
 use std::io::Read;
 
-/// Read one F32, GGML Q4_0, Q5_0, Q8_0, Q4_K, Q5_K or Q6_K matrix at the
-/// current stream position.
+/// Read one matrix in any `WeightFormat` at the current stream position.
 pub fn matvec(
     plan: MatVecPlan,
     weights: impl Read,

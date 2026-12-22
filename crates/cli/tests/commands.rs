@@ -120,6 +120,8 @@ fn measures_all_layouts_on_both_sources_and_exports_every_sample() {
             ("q5_0", 176),
             ("q8_0", 272),
             ("q5_k", 176),
+            ("q2_k", 84),
+            ("q3_k", 110),
             ("q4_k", 144),
             ("q6_k", 210),
             ("affine32", 160),
@@ -162,7 +164,10 @@ fn measures_all_layouts_on_both_sources_and_exports_every_sample() {
             assert_eq!(number("weight_bytes"), stride * 17);
             assert_eq!(number("runs"), 5);
             assert_eq!(number("warmup"), 1);
-            assert_eq!(number("block_rows"), (3072 - 4 * (17 + 256)) / stride);
+            assert_eq!(
+                number("block_rows"),
+                ((3072 - 4 * (17 + 256)) / stride).min(17)
+            );
             assert!(number("planned_peak_bytes") <= 3072);
             assert_eq!(number("blocks"), 17usize.div_ceil(number("block_rows")));
             let mut samples: Vec<_> = fields["samples_ns"]

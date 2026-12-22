@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# Usage: fetch-qwen.sh [0.6B|4B|8B|32B|30B-A3B|2.5-0.5B|2.5-72B|0.6B-MLX|2.5-0.5B-MLX|0.6B-HF|2.5-0.5B-HF|30B-A3B-HF-parts|30B-A3B-MLX-parts|0.6B-ONNX].
+# Usage: fetch-qwen.sh [0.6B|0.6B-Q2_K|0.6B-Q3_K_M|4B|8B|32B|30B-A3B|2.5-0.5B|2.5-72B|0.6B-MLX|2.5-0.5B-MLX|0.6B-HF|2.5-0.5B-HF|30B-A3B-HF-parts|30B-A3B-MLX-parts|0.6B-ONNX].
 # Each checkpoint is pinned by revision and SHA-256. The MLX, HF and ONNX
 # ones are directories of weights, config and tokenizer. 32B (Q6_K, 25 GiB) and 2.5-72B (Q4_K_M,
 # 44 GiB) exceed the RAM of a 24 GB machine, for streaming tests.
@@ -14,6 +14,17 @@ case "$size" in
     0.6B)
         revision=50968a4468ef4233ed78cd7c3de230dd1d61a56b
         expected=ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a
+        ;;
+    0.6B-Q2_K | 0.6B-Q3_K_M)
+        # The same checkpoint with Q2_K and Q3_K tensors, mixed with Q4_K and Q6_K.
+        repo=unsloth/Qwen3-0.6B-GGUF
+        name=Qwen3-$size.gguf
+        revision=50968a4468ef4233ed78cd7c3de230dd1d61a56b
+        if [[ $size == 0.6B-Q2_K ]]; then
+            expected=26d035ea15c4a2853e8d20ffc56a76f6164e17dbb6c9e532c5766700c404519d
+        else
+            expected=30bb9f9222cf58c076277879881a24e7127a10be32076d76d8c70f8defc01f5d
+        fi
         ;;
     4B)
         revision=22c9fc8a8c7700b76a1789366280a6a5a1ad1120
@@ -129,7 +140,7 @@ case "$size" in
         )
         ;;
     *)
-        echo "Unknown size $size. Use 0.6B, 4B, 8B, 32B, 30B-A3B, 2.5-0.5B, 2.5-72B, 0.6B-MLX, 2.5-0.5B-MLX, 0.6B-HF, 2.5-0.5B-HF, 30B-A3B-HF-parts, 30B-A3B-MLX-parts or 0.6B-ONNX." >&2
+        echo "Unknown size $size. Use 0.6B, 0.6B-Q2_K, 0.6B-Q3_K_M, 4B, 8B, 32B, 30B-A3B, 2.5-0.5B, 2.5-72B, 0.6B-MLX, 2.5-0.5B-MLX, 0.6B-HF, 2.5-0.5B-HF, 30B-A3B-HF-parts, 30B-A3B-MLX-parts or 0.6B-ONNX." >&2
         exit 2
         ;;
 esac

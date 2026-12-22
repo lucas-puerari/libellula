@@ -65,6 +65,8 @@ fn small_cache_respects_budget_while_streaming_remaining_packed_weights() {
         "q5_0",
         "q8_0",
         "q5_k",
+        "q2_k",
+        "q3_k",
         "q4_k",
         "q6_k",
         "tied",

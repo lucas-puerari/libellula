@@ -1,5 +1,5 @@
-//! GGML K-quants: Q4_K, Q5_K and Q6_K super-blocks of 256 weights whose
-//! groups carry their own quantized scales.
+//! GGML K-quants: Q2_K, Q3_K, Q4_K, Q5_K and Q6_K super-blocks of 256
+//! weights whose groups carry their own quantized scales.
 
 use super::blocks_decode;
 use super::blocks_dot;
@@ -206,4 +206,80 @@ pub(crate) fn q5_k_scalar(row: &[u8], input: &[f32]) -> f32 {
 
 pub(crate) fn decode_q5_k(row: &[u8], output: &mut [f32]) {
     blocks_decode(row, output, q5_k_values);
+}
+
+/// Where Q2_K and Q3_K keep the two low bits of group `g` (16 values): a
+/// 128-value half holds 32 bytes, whose four bit pairs cover four
+/// consecutive pairs of groups. Returns the first byte and the shift.
+fn two_bit_codes(g: usize) -> (usize, usize) {
+    (32 * (g / 8) + 16 * (g % 2), 2 * ((g % 8) / 2))
+}
+
+/// Q2_K: 16 bytes of 4-bit scales (low nibble) and minima (high nibble),
+/// 64 bytes of 2-bit codes, then binary16 `d` and `dmin`.
+#[inline]
+fn q2_k_values(block: &[u8; 84]) -> [f32; 256] {
+    let d = half(&block[80..]);
+    let dmin = half(&block[82..]);
+    let mut values = [0.0; 256];
+    for (g, group) in values.as_chunks_mut::<16>().0.iter_mut().enumerate() {
+        let factors = block[g];
+        let scale = d * f32::from(factors & 15);
+        let min = dmin * f32::from(factors >> 4);
+        let (first, shift) = two_bit_codes(g);
+        for (value, &byte) in group.iter_mut().zip(&block[16 + first..]) {
+            *value = scale * f32::from((byte >> shift) & 3) - min;
+        }
+    }
+    values
+}
+
+pub(crate) fn q2_k_lanes(row: &[u8], input: &[f32]) -> f32 {
+    blocks_dot(row, input, true, q2_k_values)
+}
+
+pub(crate) fn q2_k_scalar(row: &[u8], input: &[f32]) -> f32 {
+    blocks_dot(row, input, false, q2_k_values)
+}
+
+pub(crate) fn decode_q2_k(row: &[u8], output: &mut [f32]) {
+    blocks_decode(row, output, q2_k_values);
+}
+
+/// Q3_K: 32 bytes of high bits, 64 bytes of 2-bit codes laid out as in
+/// Q2_K, 12 bytes of sixteen 6-bit scales and a binary16 `d`. Bit `4h + j`
+/// of high byte `16k + l` belongs to value `l` of group `8h + 2j + k`; a
+/// clear bit subtracts four. Scale `g` keeps its low nibble in byte `g % 8`
+/// (high nibble from group 8 on) and its top two bits in byte `8 + g % 4`.
+#[inline]
+fn q3_k_values(block: &[u8; 110]) -> [f32; 256] {
+    let (high, scales) = (&block[..32], &block[96..108]);
+    let d = half(&block[108..]);
+    let mut values = [0.0; 256];
+    for (g, group) in values.as_chunks_mut::<16>().0.iter_mut().enumerate() {
+        let code =
+            (scales[g % 8] >> (4 * (g / 8))) & 15 | ((scales[8 + g % 4] >> (2 * (g / 4))) & 3) << 4;
+        let scale = d * f32::from(code as i8 - 32);
+        let (first, shift) = two_bit_codes(g);
+        let bit = 4 * (g / 8) + (g % 8) / 2;
+        let lows = &block[32 + first..];
+        let highs = &high[16 * (g % 2)..];
+        for ((value, &low), &high) in group.iter_mut().zip(lows).zip(highs) {
+            let q = ((low >> shift) & 3) as i8 - 4 * (1 - ((high >> bit) & 1) as i8);
+            *value = scale * f32::from(q);
+        }
+    }
+    values
+}
+
+pub(crate) fn q3_k_lanes(row: &[u8], input: &[f32]) -> f32 {
+    blocks_dot(row, input, true, q3_k_values)
+}
+
+pub(crate) fn q3_k_scalar(row: &[u8], input: &[f32]) -> f32 {
+    blocks_dot(row, input, false, q3_k_values)
+}
+
+pub(crate) fn decode_q3_k(row: &[u8], output: &mut [f32]) {
+    blocks_decode(row, output, q3_k_values);
 }

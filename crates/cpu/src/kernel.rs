@@ -45,6 +45,14 @@ pub(crate) fn row_kernel(format: WeightFormat, kernel: Kernel) -> Result<RowKern
             Kernel::Auto | Kernel::DotProduct => quant::q8_0_lanes,
             Kernel::Scalar => quant::q8_0_scalar,
         }),
+        WeightFormat::Q2K => Ok(match kernel {
+            Kernel::Auto | Kernel::DotProduct => quant::q2_k_lanes,
+            Kernel::Scalar => quant::q2_k_scalar,
+        }),
+        WeightFormat::Q3K => Ok(match kernel {
+            Kernel::Auto | Kernel::DotProduct => quant::q3_k_lanes,
+            Kernel::Scalar => quant::q3_k_scalar,
+        }),
         WeightFormat::Q5K => Ok(match kernel {
             Kernel::Auto | Kernel::DotProduct => quant::q5_k_lanes,
             Kernel::Scalar => quant::q5_k_scalar,
@@ -152,6 +160,8 @@ pub fn decode_row(
         WeightFormat::Q4_0 => quant::decode_q4_0(bytes, output),
         WeightFormat::Q5_0 => quant::decode_q5_0(bytes, output),
         WeightFormat::Q8_0 => quant::decode_q8_0(bytes, output),
+        WeightFormat::Q2K => quant::decode_q2_k(bytes, output),
+        WeightFormat::Q3K => quant::decode_q3_k(bytes, output),
         WeightFormat::Q4K => quant::decode_q4_k(bytes, output),
         WeightFormat::Q5K => quant::decode_q5_k(bytes, output),
         WeightFormat::Q6K => quant::decode_q6_k(bytes, output),

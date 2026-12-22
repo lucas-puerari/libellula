@@ -1,5 +1,5 @@
-//! Q5_0, Q8_0 and Q5_K blocks built from known codes following the GGML
-//! layouts. Decoding must be exact; dot products must match f64 sums.
+//! Q5_0, Q8_0, Q2_K, Q3_K and Q5_K blocks built from known codes following
+//! the GGML layouts. Decoding must be exact; dot products must match f64 sums.
 use libellula_core::{Matrix, WeightFormat};
 use libellula_cpu::{Kernel, decode_row, matvec_with_kernel};
 
@@ -75,12 +75,69 @@ fn q5_k_block(seed: usize) -> (Vec<u8>, Vec<f32>) {
     (block, values)
 }
 
+// Q2_K and Q3_K fill their 2-bit codes in GGML's loop order: two halves
+// of 128 values, four bit pairs each covering two groups of 16 values.
+fn two_bit_order() -> impl Iterator<Item = (usize, usize, usize)> {
+    (0..2).flat_map(|half| {
+        (0..4).flat_map(move |pair| {
+            (0..2).flat_map(move |k| (0..16).map(move |l| (half, pair, k * 16 + l)))
+        })
+    })
+}
+
+fn q2_k_block(seed: usize) -> (Vec<u8>, Vec<f32>) {
+    let (d_bits, d) = SCALES[seed % 4];
+    let (m_bits, dmin) = SCALES[(seed + 3) % 4];
+    let factors: Vec<u8> = (0..16)
+        .map(|g| ((g * 37 + seed * 11) % 256) as u8)
+        .collect();
+    let mut qs = [0_u8; 64];
+    let mut values = Vec::new();
+    for (i, (half, pair, byte)) in two_bit_order().enumerate() {
+        let code = ((i * 7 + seed * 3) % 4) as u8;
+        qs[32 * half + byte] |= code << (2 * pair);
+        let f = factors[i / 16];
+        values.push(d * f32::from(f & 15) * f32::from(code) - dmin * f32::from(f >> 4));
+    }
+    let mut block = factors;
+    block.extend(qs);
+    block.extend(d_bits.to_le_bytes());
+    block.extend(m_bits.to_le_bytes());
+    (block, values)
+}
+
+fn q3_k_block(seed: usize) -> (Vec<u8>, Vec<f32>) {
+    let (d_bits, d) = SCALES[seed % 4];
+    let scales: Vec<u8> = (0..16).map(|g| ((g * 29 + seed * 5) % 64) as u8).collect();
+    let mut packed = [0_u8; 12];
+    for (g, &s) in scales.iter().enumerate() {
+        packed[g % 8] |= (s & 15) << (4 * (g / 8));
+        packed[8 + g % 4] |= (s >> 4) << (2 * (g / 4));
+    }
+    let (mut high, mut qs) = ([0_u8; 32], [0_u8; 64]);
+    let mut values = Vec::new();
+    for (i, (half, pair, byte)) in two_bit_order().enumerate() {
+        let code = ((i * 5 + seed * 13) % 8) as u8; // value code - 4
+        qs[32 * half + byte] |= (code & 3) << (2 * pair);
+        high[byte] |= (code >> 2) << (4 * half + pair);
+        let scale = d * f32::from(scales[i / 16] as i8 - 32);
+        values.push(scale * f32::from(code as i8 - 4));
+    }
+    let mut block = high.to_vec();
+    block.extend(qs);
+    block.extend(packed);
+    block.extend(d_bits.to_le_bytes());
+    (block, values)
+}
+
 #[test]
 fn new_formats_decode_exactly_and_dot_like_f64_in_both_orders() {
     type Builder = fn(usize) -> (Vec<u8>, Vec<f32>);
-    let cases: [(WeightFormat, usize, Builder); 3] = [
+    let cases: [(WeightFormat, usize, Builder); 5] = [
         (WeightFormat::Q5_0, 32, q5_0_block),
         (WeightFormat::Q8_0, 32, q8_0_block),
+        (WeightFormat::Q2K, 256, q2_k_block),
+        (WeightFormat::Q3K, 256, q3_k_block),
         (WeightFormat::Q5K, 256, q5_k_block),
     ];
     for (format, block, build) in cases {

@@ -127,6 +127,8 @@ benchmark-inference: ## Compare threads and cache policies on one GGUF (optional
 	python3 scripts/benchmark-inference.py "$${CARGO_TARGET_DIR:-target}/release/libellula" "$${MODEL:-$(MINISTRAL_FILE)}" --threads "$${THREADS:-8}" --runs "$${RUNS:-3}"
 
 QWEN_FILE ?= $(CURDIR)/.local/models/Qwen3-0.6B-Q4_K_M.gguf
+QWEN_Q2_FILE ?= $(CURDIR)/.local/models/Qwen3-0.6B-Q2_K.gguf
+QWEN_Q3_FILE ?= $(CURDIR)/.local/models/Qwen3-0.6B-Q3_K_M.gguf
 MLX_DIR ?= $(CURDIR)/.local/models/Qwen3-0.6B-MLX-4bit
 MLX_QWEN2_DIR ?= $(CURDIR)/.local/models/Qwen2.5-0.5B-Instruct-MLX-4bit
 HF_DIR ?= $(CURDIR)/.local/models/Qwen3-0.6B-HF
@@ -137,12 +139,20 @@ ONNX_DIR ?= $(CURDIR)/.local/models/Qwen3-0.6B-ONNX-int4
 ONNX_QWEN2_DIR ?= $(CURDIR)/.local/models/Qwen2.5-0.5B-Instruct-ONNX-builder
 ONNX_INT8_DIR ?= $(CURDIR)/.local/models/Qwen3-0.6B-ONNX-builder-int8
 ONNX_MOE_DIR ?= $(CURDIR)/.local/models/Qwen3-30B-A3B-ONNX-2L
-.PHONY: fetch-qwen validate-qwen fetch-safetensors validate-safetensors fetch-moe-safetensors validate-moe-safetensors fetch-onnx validate-onnx export-onnx validate-onnx-builder export-onnx-moe validate-onnx-moe validate-onnx-moe-export benchmark-beta package-beta
+.PHONY: fetch-qwen validate-qwen fetch-low-bit validate-low-bit fetch-safetensors validate-safetensors fetch-moe-safetensors validate-moe-safetensors fetch-onnx validate-onnx export-onnx validate-onnx-builder export-onnx-moe validate-onnx-moe validate-onnx-moe-export benchmark-beta package-beta
 fetch-qwen: ## Download or verify the pinned Qwen3 0.6B GGUF
 	bash scripts/fetch-qwen.sh
 
 validate-qwen: ## Check the Qwen3 tokenizer and greedy generation against reference IDs
 	LIBELLULA_MODEL="$(abspath $(QWEN_FILE))" LIBELLULA_QWEN_MODEL="$(abspath $(QWEN_FILE))" cargo test --release --locked -p libellula-inference --test tokenizer --test qwen3 -- --ignored --nocapture
+
+fetch-low-bit: ## Download or verify the pinned Qwen3 0.6B Q2_K and Q3_K_M GGUF files
+	bash scripts/fetch-qwen.sh 0.6B-Q2_K
+	bash scripts/fetch-qwen.sh 0.6B-Q3_K_M
+
+validate-low-bit: ## Check Q2_K and Q3_K greedy IDs and logits against llama.cpp on F32 copies
+	LIBELLULA_QWEN_Q2_MODEL="$(abspath $(QWEN_Q2_FILE))" LIBELLULA_QWEN_Q3_MODEL="$(abspath $(QWEN_Q3_FILE))" \
+	cargo test --release --locked -p libellula-inference --test qwen3 low_bit -- --ignored --nocapture
 
 fetch-safetensors: ## Download or verify the pinned Qwen3 0.6B and Qwen2.5 0.5B safetensors directories (MLX 4-bit and BF16)
 	bash scripts/fetch-qwen.sh 0.6B-MLX

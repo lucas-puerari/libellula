@@ -8,7 +8,7 @@ First release: a CPU inference engine that generates a greedy completion of one 
 
 ### Added
 
-- **Model formats.** GGUF files; safetensors directories as published on Hugging Face (F32, F16, BF16) or by MLX (4- or 8-bit affine), single-file or sharded; ONNX Runtime GenAI directories (4- or 8-bit `MatMulNBits` and `QMoE`, with or without zero points, inline or external data). GGUF weights may be F32, F16, BF16, Q4_0, Q5_0, Q8_0, Q4_K, Q5_K or Q6_K.
+- **Model formats.** GGUF files; safetensors directories as published on Hugging Face (F32, F16, BF16) or by MLX (4- or 8-bit affine), single-file or sharded; ONNX Runtime GenAI directories (4- or 8-bit `MatMulNBits` and `QMoE`, with or without zero points, inline or external data). GGUF weights may be F32, F16, BF16, Q4_0, Q5_0, Q8_0, Q2_K, Q3_K, Q4_K, Q5_K or Q6_K.
 - **Dense and mixture-of-experts models.** `qwen2`, `qwen3` and Qwen3 MoE in every format; `llama` and `mistral3` from GGUF.
 - **A fixed memory budget.** `--memory` bounds the KV cache, activations, weight cache and streamed weight blocks. Weights that do not fit stay in the file and are read again when needed, so a model can be larger than RAM.
 - **Weight cache.** `--cache` keeps whole matrices resident under the `pinned`, `lru`, `lfu` or `adaptive` policy. Each expert matrix is cached on its own, so RAM holds the experts a prompt uses. Models with experts, in any format, default to `lfu` and a prefill batch of 512.

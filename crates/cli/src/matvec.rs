@@ -68,6 +68,8 @@ pub fn run(args: &[&str]) -> BenchResult<()> {
         "q4_0" => WeightFormat::Q4_0,
         "q5_0" => WeightFormat::Q5_0,
         "q8_0" => WeightFormat::Q8_0,
+        "q2_k" => WeightFormat::Q2K,
+        "q3_k" => WeightFormat::Q3K,
         "q4_k" => WeightFormat::Q4K,
         "q5_k" => WeightFormat::Q5K,
         "q6_k" => WeightFormat::Q6K,
