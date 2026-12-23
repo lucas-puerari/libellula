@@ -20,10 +20,10 @@ Each token uses a few experts, so a model can be much larger than RAM and still 
 
 | Model | File | First token | Decode | Peak RSS |
 |---|---|---|---|---|
-| Gemma 4 26B A4B Q4_K_M | 15.8 GiB | 3.8 s | 6.89 tokens/s | 7.0 GiB |
-| Qwen3 30B A3B Q4_K_M | 17.3 GiB | 2.6 s | 12.4 tokens/s | 7.0 GiB |
-| Qwen4 35B A3B Q6_K | 49.7 GiB | 4.0 s | 6.49 tokens/s | 6.9 GiB |
-| GLM-4.5-Air Q4_K_M | 68.0 GiB | 15.8 s | 0.70 tokens/s | 7.3 GiB |
+| Gemma 4 26B A4B Q4_K_M | 15.8 GiB | 4.0 s | 7.78 tokens/s | 7.0 GiB |
+| Qwen3 30B A3B Q4_K_M | 17.3 GiB | 2.6 s | 15.1 tokens/s | 7.0 GiB |
+| Qwen4 35B A3B Q6_K | 49.7 GiB | 4.2 s | 7.17 tokens/s | 7.0 GiB |
+| GLM-4.5-Air Q4_K_M | 68.0 GiB | 14.7 s | 1.40 tokens/s | 8.8 GiB |
 
 `--memory 8GiB --cache 7GiB`, 8 threads and the default cache policy, `adaptive`.
 
@@ -38,40 +38,41 @@ Each token uses a few experts, so a model can be much larger than RAM and still 
   <img src="benchmarks/moe-policy-light.svg" alt="Decode speed of four mixture-of-experts models with the adaptive and lfu cache policies at 4, 8 and 12 GiB; the table below has the values" width="820">
 </picture>
 
-When a token needs more weights than the cache holds, `lfu` evicts what the next token is about to use. `adaptive` keeps part of it, and is 1.4 to 3 times faster at 4GiB on three models of four. With more memory `lfu` can be slightly ahead, by about 8% on Gemma 4 and Qwen4 at 8GiB.
+When a token needs more weights than the cache holds, `lfu` evicts what the next token is about to use. `adaptive` keeps part of it: at 4GiB it is 2.7 to 2.9 times faster on Gemma 4 and Qwen4 and 1.3 times on GLM-4.5-Air, where it is also 2.5 times faster at 8GiB. Qwen3 at 4GiB is the exception: `lfu` was 24% faster. With enough memory the two are close.
 
 <details>
 <summary>Every measurement</summary>
 
 | Model | `--memory` | Policy | TTFT | Decode | Minimum to maximum | Read | Peak RSS |
 |---|---|---|---|---|---|---|---|
-| Gemma 4 26B A4B | 4GiB | `lfu` | 3.5 s | 2.05 tokens/s | 2.02 to 2.06 | 107.9 GiB | 4.4 GiB |
-| Gemma 4 26B A4B | 4GiB | `adaptive` | 2.9 s | 5.44 tokens/s | 5.31 to 5.81 | 26.7 GiB | 4.8 GiB |
-| Gemma 4 26B A4B | 8GiB | `lfu` | 3.5 s | 7.48 tokens/s | 7.41 to 8.13 | 10.0 GiB | 7.5 GiB |
-| Gemma 4 26B A4B | 8GiB | `adaptive` | 3.8 s | 6.89 tokens/s | 6.86 to 7.24 | 11.5 GiB | 7.0 GiB |
-| Gemma 4 26B A4B | 12GiB | `lfu` | 3.8 s | 7.90 tokens/s | 7.57 to 8.36 | 8.9 GiB | 7.4 GiB |
-| Gemma 4 26B A4B | 12GiB | `adaptive` | 4.0 s | 8.13 tokens/s | 7.70 to 8.22 | 8.9 GiB | 7.6 GiB |
-| Qwen3 30B A3B | 4GiB | `lfu` | 2.2 s | 16.5 tokens/s | 15.8 to 16.9 | 19.2 GiB | 4.3 GiB |
-| Qwen3 30B A3B | 4GiB | `adaptive` | 1.1 s | 16.3 tokens/s | 13.2 to 16.6 | 19.2 GiB | 4.1 GiB |
-| Qwen3 30B A3B | 8GiB | `lfu` | 1.7 s | 12.1 tokens/s | 11.6 to 13.1 | 10.2 GiB | 7.5 GiB |
-| Qwen3 30B A3B | 8GiB | `adaptive` | 2.6 s | 12.4 tokens/s | 11.7 to 12.5 | 11.2 GiB | 7.0 GiB |
-| Qwen3 30B A3B | 12GiB | `lfu` | 2.3 s | 14.5 tokens/s | 13.1 to 16.4 | 8.8 GiB | 7.9 GiB |
-| Qwen3 30B A3B | 12GiB | `adaptive` | 2.5 s | 16.0 tokens/s | 14.9 to 17.2 | 8.8 GiB | 8.0 GiB |
-| Qwen4 35B A3B | 4GiB | `lfu` | 3.8 s | 1.97 tokens/s | 1.93 to 1.98 | 105.8 GiB | 5.0 GiB |
-| Qwen4 35B A3B | 4GiB | `adaptive` | 2.8 s | 5.99 tokens/s | 5.87 to 6.04 | 23.2 GiB | 5.0 GiB |
-| Qwen4 35B A3B | 8GiB | `lfu` | 3.5 s | 7.00 tokens/s | 6.86 to 7.16 | 10.9 GiB | 7.7 GiB |
-| Qwen4 35B A3B | 8GiB | `adaptive` | 4.0 s | 6.49 tokens/s | 6.38 to 6.55 | 12.1 GiB | 6.9 GiB |
-| Qwen4 35B A3B | 12GiB | `lfu` | 4.2 s | 7.16 tokens/s | 6.67 to 7.78 | 9.4 GiB | 7.6 GiB |
-| Qwen4 35B A3B | 12GiB | `adaptive` | 4.3 s | 7.38 tokens/s | 7.26 to 7.48 | 9.4 GiB | 7.6 GiB |
-| GLM-4.5-Air | 4GiB | `lfu` | 15.3 s | 0.56 tokens/s | 0.37 to 0.56 | 275.8 GiB | 4.5 GiB |
-| GLM-4.5-Air | 4GiB | `adaptive` | 15.9 s | 0.76 tokens/s | 0.67 to 0.82 | 192.3 GiB | 4.4 GiB |
-| GLM-4.5-Air | 8GiB | `lfu` | 15.7 s | 0.31 tokens/s | 0.29 to 0.31 | 275.8 GiB | 7.8 GiB |
-| GLM-4.5-Air | 8GiB | `adaptive` | 15.8 s | 0.70 tokens/s | 0.63 to 0.80 | 116.5 GiB | 7.3 GiB |
-| GLM-4.5-Air | 12GiB | `lfu` | 19.8 s | 0.30 tokens/s | 0.25 to 0.31 | 106.5 GiB | 7.9 GiB |
-| GLM-4.5-Air | 12GiB | `adaptive` | 15.6 s | 0.37 tokens/s | 0.30 to 0.40 | 95.2 GiB | 7.4 GiB |
+| Gemma 4 26B A4B | 4GiB | `lfu` | 3.4 s | 2.17 tokens/s | 2.03 to 2.20 | 107.9 GiB | 5.0 GiB |
+| Gemma 4 26B A4B | 4GiB | `adaptive` | 3.1 s | 5.79 tokens/s | 5.72 to 6.05 | 26.7 GiB | 4.9 GiB |
+| Gemma 4 26B A4B | 8GiB | `lfu` | 3.8 s | 7.92 tokens/s | 7.91 to 8.17 | 10.0 GiB | 7.7 GiB |
+| Gemma 4 26B A4B | 8GiB | `adaptive` | 4.0 s | 7.78 tokens/s | 7.76 to 7.85 | 11.5 GiB | 7.0 GiB |
+| Gemma 4 26B A4B | 12GiB | `lfu` | 4.0 s | 8.05 tokens/s | 7.91 to 8.33 | 8.9 GiB | 7.8 GiB |
+| Gemma 4 26B A4B | 12GiB | `adaptive` | 4.1 s | 8.70 tokens/s | 7.94 to 8.73 | 8.9 GiB | 8.4 GiB |
+| Qwen3 30B A3B | 4GiB | `lfu` | 2.0 s | 15.8 tokens/s | 14.6 to 16.1 | 19.2 GiB | 4.4 GiB |
+| Qwen3 30B A3B | 4GiB | `adaptive` | 1.3 s | 12.8 tokens/s | 10.9 to 13.7 | 19.2 GiB | 4.4 GiB |
+| Qwen3 30B A3B | 8GiB | `lfu` | 2.6 s | 13.1 tokens/s | 12.7 to 16.3 | 10.2 GiB | 7.4 GiB |
+| Qwen3 30B A3B | 8GiB | `adaptive` | 2.6 s | 15.1 tokens/s | 14.0 to 15.7 | 11.2 GiB | 7.0 GiB |
+| Qwen3 30B A3B | 12GiB | `lfu` | 2.6 s | 16.4 tokens/s | 16.1 to 17.4 | 8.8 GiB | 8.1 GiB |
+| Qwen3 30B A3B | 12GiB | `adaptive` | 2.6 s | 17.8 tokens/s | 16.7 to 18.6 | 8.8 GiB | 8.4 GiB |
+| Qwen4 35B A3B | 4GiB | `lfu` | 4.0 s | 1.88 tokens/s | 1.78 to 1.90 | 105.8 GiB | 5.5 GiB |
+| Qwen4 35B A3B | 4GiB | `adaptive` | 2.9 s | 5.44 tokens/s | 4.95 to 5.78 | 23.2 GiB | 5.6 GiB |
+| Qwen4 35B A3B | 8GiB | `lfu` | 4.1 s | 7.07 tokens/s | 6.59 to 7.53 | 10.9 GiB | 7.5 GiB |
+| Qwen4 35B A3B | 8GiB | `adaptive` | 4.2 s | 7.17 tokens/s | 7.14 to 7.35 | 12.1 GiB | 7.0 GiB |
+| Qwen4 35B A3B | 12GiB | `lfu` | 4.3 s | 7.30 tokens/s | 6.83 to 7.51 | 9.4 GiB | 7.6 GiB |
+| Qwen4 35B A3B | 12GiB | `adaptive` | 4.5 s | 7.16 tokens/s | 6.97 to 7.37 | 9.4 GiB | 7.8 GiB |
+| GLM-4.5-Air | 4GiB | `lfu` | 13.2 s | 0.77 tokens/s | 0.76 to 0.80 | 275.8 GiB | 6.0 GiB |
+| GLM-4.5-Air | 4GiB | `adaptive` | 15.3 s | 1.00 tokens/s | 0.93 to 1.00 | 192.2 GiB | 6.1 GiB |
+| GLM-4.5-Air | 8GiB | `lfu` | 13.6 s | 0.57 tokens/s | 0.52 to 0.58 | 275.8 GiB | 8.9 GiB |
+| GLM-4.5-Air | 8GiB | `adaptive` | 14.7 s | 1.40 tokens/s | 1.36 to 1.45 | 116.5 GiB | 8.8 GiB |
+| GLM-4.5-Air | 12GiB | `lfu` | 14.8 s | 1.35 tokens/s | 1.18 to 1.44 | 106.5 GiB | 10.9 GiB |
+| GLM-4.5-Air | 12GiB | `adaptive` | 15.0 s | 1.31 tokens/s | 1.26 to 1.42 | 95.2 GiB | 10.6 GiB |
 
-- `lfu` never hits on Gemma 4 and Qwen4 at 4GiB, nor on GLM-4.5-Air at 4GiB and 8GiB. On Qwen3 the two policies are within the noise.
-- GLM-4.5-Air was slower with 12GiB than with less, although it read less. Its runs varied more than the others, with 9 to 13 GB of swap in use, so memory pressure is a possible cause; the runs do not establish it.
+- `lfu` never hits on Gemma 4 and Qwen4 at 4GiB, nor on GLM-4.5-Air at 4GiB and 8GiB.
+- On Qwen3 at 4GiB the two policies read the same amount, so the cache does not explain the difference. An earlier session measured them as equal there; the cause is not known.
+- GLM-4.5-Air gains nothing from 12GiB over 8GiB, although it reads less.
 
 </details>
 
@@ -89,18 +90,20 @@ More memory helps until the experts a prompt uses fit, at about 7 GiB of cache h
 
 | `--memory` | `--cache` | Policy | TTFT | Decode | Read | Peak RSS |
 |---|---|---|---|---|---|---|
-| 1GiB | 512MiB | `lfu` | 3.5 s | 1.99 tokens/s | 105.8 GiB | 2.2 GiB |
-| 2GiB | 1GiB | `lfu` | 3.0 s | 1.88 tokens/s | 105.8 GiB | 2.8 GiB |
-| 2GiB | 1GiB | `pinned` | 4.7 s | 2.33 tokens/s | 102.0 GiB | 1.8 GiB |
-| 2GiB | 1GiB | `adaptive` | 2.1 s | 3.03 tokens/s | 76.4 GiB | 2.5 GiB |
-| 4GiB | 3GiB | `lfu` | 3.5 s | 1.80 tokens/s | 105.8 GiB | 4.5 GiB |
-| 4GiB | 3GiB | `pinned` | 4.7 s | 2.22 tokens/s | 99.0 GiB | 3.8 GiB |
-| 4GiB | 3GiB | `adaptive` | 3.1 s | 5.22 tokens/s | 23.2 GiB | 4.8 GiB |
-| 8GiB | 7GiB | `lfu` | 3.8 s | 6.46 tokens/s | 10.9 GiB | 7.7 GiB |
-| 8GiB | 7GiB | `lru` | 4.2 s | 5.69 tokens/s | 10.9 GiB | 7.4 GiB |
-| 8GiB | 7GiB | `pinned` | 6.7 s | 2.28 tokens/s | 91.2 GiB | 7.1 GiB |
-| 8GiB | 7GiB | `adaptive` | 4.1 s | 5.23 tokens/s | 12.1 GiB | 6.6 GiB |
-| 12GiB | 11GiB | `lfu` | 3.6 s | 6.57 tokens/s | 9.4 GiB | 7.6 GiB |
+| 1GiB | 512MiB | `lfu` | 2.6 s | 2.04 tokens/s | 105.8 GiB | 2.3 GiB |
+| 1GiB | 512MiB | `adaptive` | 4.0 s | 1.90 tokens/s | 91.0 GiB | 2.5 GiB |
+| 2GiB | 1GiB | `lfu` | 2.4 s | 1.96 tokens/s | 105.8 GiB | 3.1 GiB |
+| 2GiB | 1GiB | `pinned` | 4.0 s | 1.74 tokens/s | 102.0 GiB | 3.1 GiB |
+| 2GiB | 1GiB | `adaptive` | 2.5 s | 2.17 tokens/s | 76.4 GiB | 3.4 GiB |
+| 4GiB | 3GiB | `lfu` | 3.1 s | 1.82 tokens/s | 105.8 GiB | 5.1 GiB |
+| 4GiB | 3GiB | `pinned` | 4.3 s | 1.99 tokens/s | 99.0 GiB | 4.6 GiB |
+| 4GiB | 3GiB | `adaptive` | 3.4 s | 5.66 tokens/s | 23.2 GiB | 5.2 GiB |
+| 8GiB | 7GiB | `lfu` | 4.1 s | 7.13 tokens/s | 10.9 GiB | 7.8 GiB |
+| 8GiB | 7GiB | `lru` | 3.8 s | 7.25 tokens/s | 10.9 GiB | 7.7 GiB |
+| 8GiB | 7GiB | `pinned` | 6.0 s | 2.09 tokens/s | 91.2 GiB | 6.9 GiB |
+| 8GiB | 7GiB | `adaptive` | 4.3 s | 7.06 tokens/s | 12.1 GiB | 7.2 GiB |
+| 12GiB | 11GiB | `lfu` | 3.4 s | 6.96 tokens/s | 9.4 GiB | 8.0 GiB |
+| 12GiB | 11GiB | `adaptive` | 3.6 s | 6.96 tokens/s | 9.4 GiB | 8.0 GiB |
 
 Peak RSS can exceed `--memory`, which does not cover the tokenizer and metadata.
 
@@ -113,16 +116,18 @@ Peak RSS can exceed `--memory`, which does not cover the tokenizer and metadata.
   <img src="benchmarks/moe-threads-light.svg" alt="Decode speed and time to first token of Qwen4 35B A3B from 1 to 12 threads; the table below has the values" width="820">
 </picture>
 
+Use one thread per performance core, or fewer if other programs are busy. Threads share each step and wait for the slowest one, so a thread without a free core delays the others. Here 12 threads on 12 cores, two of them busy with other programs, decode 14 times slower than 8.
+
 <details>
 <summary>Every measurement</summary>
 
 | `--threads` | TTFT | Decode |
 |---|---|---|
-| 1 | 11.7 s | 2.11 tokens/s |
-| 2 | 6.9 s | 3.67 tokens/s |
-| 4 | 4.8 s | 5.71 tokens/s |
-| 8 | 3.8 s | 6.46 tokens/s |
-| 12 | 4.2 s | 4.28 tokens/s |
+| 1 | 11.7 s | 2.32 tokens/s |
+| 2 | 7.0 s | 4.11 tokens/s |
+| 4 | 5.0 s | 6.44 tokens/s |
+| 8 | 4.3 s | 7.06 tokens/s |
+| 12 | 11.9 s | 0.51 tokens/s |
 
 </details>
 
@@ -137,19 +142,19 @@ Prefill batch, Qwen4 35B A3B, 384-token prompt and two generated tokens:
 
 | `--prefill-batch` | TTFT | Prefill | Read |
 |---|---|---|---|
-| 1 | 45.9 s | 8.4 tokens/s | 67.5 GiB |
-| 16 | 38.3 s | 10.1 tokens/s | 46.9 GiB |
-| 64 | 47.4 s | 8.1 tokens/s | 57.8 GiB |
-| 512 (384 used) | 35.7 s | 10.8 tokens/s | 17.8 GiB |
+| 1 | 41.0 s | 9.4 tokens/s | 43.6 GiB |
+| 16 | 35.1 s | 11.0 tokens/s | 42.3 GiB |
+| 64 | 41.6 s | 9.3 tokens/s | 32.3 GiB |
+| 512 (384 used) | 32.1 s | 12.0 tokens/s | 18.2 GiB |
 
 Reads and activations, Qwen4 35B A3B:
 
 | Option | TTFT | Decode (minimum to maximum) |
 |---|---|---|
-| sequential reads, `--q8` (base command) | 3.8 s | 6.46 tokens/s (5.96 to 6.85) |
-| `--prefetch` | 4.2 s | 6.21 tokens/s (0.53 to 6.75) |
-| `--adaptive` | 4.0 s | 6.75 tokens/s (5.44 to 6.83) |
-| `--pool` instead of `--q8` | 4.5 s | 5.73 tokens/s (3.56 to 5.80) |
+| sequential reads, `--q8` (base command) | 4.3 s | 7.06 tokens/s (6.99 to 7.06) |
+| `--prefetch` | 4.2 s | 6.83 tokens/s (6.74 to 7.26) |
+| `--adaptive` | 4.4 s | 6.98 tokens/s (6.82 to 7.08) |
+| `--pool` instead of `--q8` | 5.4 s | 5.91 tokens/s (5.76 to 5.92) |
 
 </details>
 
@@ -160,7 +165,7 @@ Reads and activations, Qwen4 35B A3B:
   <img src="benchmarks/moe-engines-light.svg" alt="Decode speed and time to first token of Libellula, llama.cpp and Colibrì on two mixture-of-experts models; the tables below have the values" width="820">
 </picture>
 
-On the model that does not fit in RAM, Libellula decodes 1.8 times faster than llama.cpp. On the one that fits, llama.cpp decodes 1.7 times faster than Libellula, and Libellula 1.9 times faster than Colibrì. Libellula starts sooner than llama.cpp in both cases, because it does not load the model first: a run of 128 tokens on Qwen3 took 7.8 s in all with Libellula, 10.0 s with llama.cpp and 13.0 s with Colibrì.
+On the model that does not fit in RAM, Libellula decodes 1.7 times faster than llama.cpp. On the one that fits, llama.cpp decodes 1.7 times faster than Libellula, and Libellula 1.9 times faster than Colibrì. Libellula starts sooner than llama.cpp in both cases, because it does not load the model first: a run of 128 tokens on Qwen3 took 7.8 s in all with Libellula, 10.0 s with llama.cpp and 13.0 s with Colibrì.
 
 <details>
 <summary>Every measurement</summary>
@@ -169,9 +174,9 @@ GLM-4.5-Air, 32 generated tokens:
 
 | Engine | First token | Decode | Minimum to maximum | Peak RSS | Private memory |
 |---|---|---|---|---|---|
-| llama.cpp, mmap | 68.9 s | 0.41 tokens/s | 0.18 to 0.45 | 11.2 GiB | 0.2 GiB |
-| Libellula, `--memory 4GiB` | 15.4 s | 0.69 tokens/s | 0.67 to 0.75 | 4.1 GiB | 3.8 GiB |
-| Libellula, `--memory 8GiB` | 16.9 s | 0.75 tokens/s | 0.44 to 0.76 | 7.2 GiB | 7.9 GiB |
+| llama.cpp, mmap | 63.9 s | 0.76 tokens/s | 0.76 to 0.78 | 16.2 GiB | 0.2 GiB |
+| Libellula, `--memory 4GiB` | 14.6 s | 0.92 tokens/s | 0.89 to 0.95 | 6.2 GiB | 3.9 GiB |
+| Libellula, `--memory 8GiB` | 14.7 s | 1.33 tokens/s | 1.28 to 1.34 | 8.6 GiB | 8.3 GiB |
 
 Qwen3 30B A3B, 128 generated tokens, the three engines in one session:
 
@@ -193,11 +198,10 @@ Qwen3 30B A3B, 128 generated tokens, another session with more configurations:
 | Libellula, `--memory 12GiB` | 2.5 s | 21.7 tokens/s | 21.1 to 23.0 | 9.1 GiB | 10.3 GiB |
 
 - Compare engines within one session only: on Qwen3 Libellula with 8GiB decoded at 18.0 tokens/s in one and 22.1 in the other, and llama.cpp at 25.8 and 38.4.
-- GLM-4.5-Air ran on an earlier commit of Libellula, before experts were read during compute, and was not measured again. Qwen3 is faster here than in the tables above for the same reason.
+- The Qwen3 sessions generate 128 tokens and the tables above 32, on another day, so their speeds differ.
 - Repacking, the default of llama.cpp, copies the weights into private memory. On Qwen3 that pushed the machine into swap; on GLM-4.5-Air it was not tried, because 68 GiB do not fit.
 - The resident memory of llama.cpp is almost all page cache, which the system can take back. Private memory leaves it out.
 - With `RAM_GB=8` Colibrì sized its cache below the limit. 52 slots per layer bring it to the memory of Libellula.
-- In the third round on GLM-4.5-Air one run of each engine was much slower than the others.
 - All engines generated the same text, except llama.cpp with repacked weights, whose tokens differ from the 27th.
 
 </details>
@@ -340,10 +344,11 @@ Medians of three runs on an Apple M4 Pro with macOS 15.5. Other applications wer
 <details>
 <summary>Method and commands</summary>
 
-- **Libellula** 0.1.0, built with `cargo build --release --locked` and rustc 1.98.1: commit `6fa17c4334046a1eb33ee03b9119e39b30373e14` for the comparison (`13332cf5bca1abf71ebda7d7169e2fdb95561dae`, which adds its architecture, for GLM-4.5-Air), `cbb4cf10d902fe9d6cc0c709abca36c361f2d9b5` for the Qwen4 and Muse Glimmer tables that vary one option.
+- **Libellula** 0.1.0, built with `cargo build --release --locked` and rustc 1.98.1: commit `bb6433dcc132dc4a447aba3cd85a8e6ccf1666ac` for mixture of experts, `6fa17c4334046a1eb33ee03b9119e39b30373e14` for the dense models and `cbb4cf10d902fe9d6cc0c709abca36c361f2d9b5` for Muse Glimmer.
 - **Machine:** Apple M4 Pro, 12 CPU cores, 24 GB of RAM, internal SSD, macOS 15.5, on AC power.
 - **Runs:** one process at a time. After a discarded warm-up, each configuration ran once per round for three rounds, and the rounds started at different points of the list. Tables show the median of three.
-- **Not controlled:** other applications were open and 6 to 15 GB of swap was in use, recorded per run in the CSV files. The OS page cache was not cleared, so some reads came from RAM. A few runs slowed down several times over; the raw data keeps them.
+- **Other programs:** they used about two of the twelve cores during the mixture-of-experts runs. A run started when they used less than 1.8 cores and was discarded and repeated, whatever its speed, if they averaged more than 2.5 while it ran (1.8 for Gemma 4 and Qwen3). System work done for the run itself, such as file reads, counts as other programs. The dense runs had no such check.
+- **Not controlled:** 6 to 18 GB of swap was in use, recorded per run in the CSV files. The OS page cache was not cleared, so some reads came from RAM. A few dense runs slowed down several times over; the raw data keeps them.
 - **Prompts:** the short one is "Il sistema solare ha otto pianeti. In ordine di distanza dal Sole sono: Mercurio, Venere," (23 to 27 tokens, depending on the model). The long one is 384 tokens; its IDs are in the CSV file.
 - **Terms:** TTFT is the time to the first token, setup included. Decode is the rate of the tokens after the first. Read is what the process asked of the file in the whole run.
 - **Outputs:** each model generated the same tokens in every configuration, except Qwen4 with `--pool`. That option does not quantize activations, so its logits differ slightly: it gave the same first 16 tokens and then different ones.
@@ -362,15 +367,13 @@ libellula benchmark inference "$MODEL" --prompt "$PROMPT" --max-tokens 32 \
   --memory 8GiB --cache 7GiB --cache-policy adaptive --threads 8 --prefill-batch 512 --q8 --csv
 ```
 
-The commits above still defaulted to `lfu` for mixture of experts. Every run names its policy, so the change of default does not affect the results.
-
 The Qwen4 and Muse Glimmer tables that vary one option start from these commands:
 
 ```sh
 libellula benchmark inference Muse-Glimmer-1.5-30B-BF16.gguf --prompt "$PROMPT" --max-tokens 3 \
   --memory 2GiB --cache 0 --cache-policy pinned --threads 8 --prefill-batch 64 --prefetch --csv
 libellula benchmark inference Qwen4-35B-A3B-Q6_K.gguf --prompt "$PROMPT" --max-tokens 32 \
-  --memory 8GiB --cache 7GiB --cache-policy lfu --threads 8 --prefill-batch 512 --q8 --csv
+  --memory 8GiB --cache 7GiB --cache-policy adaptive --threads 8 --prefill-batch 512 --q8 --csv
 ```
 
 </details>
@@ -378,11 +381,11 @@ libellula benchmark inference Qwen4-35B-A3B-Q6_K.gguf --prompt "$PROMPT" --max-t
 <details>
 <summary>Other engines: versions, settings and commands</summary>
 
-- **Libellula:** commit `4a91e237e5c6c4ccb51cb468770cbfdaa426c4ed`, and `13332cf5bca1abf71ebda7d7169e2fdb95561dae` for GLM-4.5-Air, with `--threads 8 --q8`; `--cache-policy adaptive --prefill-batch 512`, now the defaults, for mixture of experts; `--cache-policy pinned --prefill-batch 64 --prefetch` for Ministral 3. `--cache` is 1 GiB less than `--memory`.
+- **Libellula:** commit `4a91e237e5c6c4ccb51cb468770cbfdaa426c4ed`, and `bb6433dcc132dc4a447aba3cd85a8e6ccf1666ac` for GLM-4.5-Air, with `--threads 8 --q8`; `--cache-policy adaptive --prefill-batch 512`, now the defaults, for mixture of experts; `--cache-policy pinned --prefill-batch 64 --prefetch` for Ministral 3. `--cache` is 1 GiB less than `--memory`.
 - **llama.cpp:** commit `3be4d10d9b05bdd1ba0141400b40c03b48be4889`, a release build for the CPU with `GGML_NATIVE=ON` and Metal, BLAS and Accelerate off. A small program calls its library: greedy choice, 8 threads, `n_gpu_layers = 0`, and `use_extra_bufts` false for "mmap" or true for "repacked weights". The first token includes loading the model. One line of its source was changed, the lookup table for GELU, which these models do not use.
 - **Colibrì:** commit `3f367b9bd0b426db1856948c0df94219e1b1a0b7` (2.4.0), built with `make qwen36 ARCH=native` and libomp 23.1.8. Its GLM engine was not tried.
 - **Machine:** the one above, CPU only. llama.cpp and Colibrì also have GPU backends, which were not measured and could change the result.
-- **Runs:** three rounds after a warm-up, five for Ministral 3, with the engines in a different order each time. All but the GLM-4.5-Air runs waited for an idle CPU (85%), for a limited time. In the sessions "ministral" and "qwen3" a run was repeated, up to four times, if the CPU was busy right after it; the CSV file keeps the last attempt. Two Ministral 3 sessions were replaced: one ran beside a virtual machine that used two cores, one had three rounds with overlapping ranges.
+- **Runs:** three rounds after a warm-up, five for Ministral 3, with the engines in a different order each time. The GLM-4.5-Air runs followed the rule above on other programs. The others waited for an idle CPU (85%), for a limited time. In the sessions "ministral" and "qwen3" a run was repeated, up to four times, if the CPU was busy right after it; the CSV file keeps the last attempt. Two Ministral 3 sessions were replaced: one ran beside a virtual machine that used two cores, one had three rounds with overlapping ranges.
 
 ```sh
 python3 coli import Qwen3-30B-A3B-Q4_K_M.gguf --out qwen3.colibri

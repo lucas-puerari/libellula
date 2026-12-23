@@ -18,10 +18,10 @@ Libellula is written in Rust and runs dense and mixture-of-experts (MoE) models 
 
 | Model | File | First token | Decode | Peak RSS |
 |---|---|---|---|---|
-| Gemma 4 26B A4B Q4_K_M | 15.8 GiB | 3.8 s | 6.89 tokens/s | 7.0 GiB |
-| Qwen3 30B A3B Q4_K_M | 17.3 GiB | 2.6 s | 12.4 tokens/s | 7.0 GiB |
-| Qwen4 35B A3B Q6_K | 49.7 GiB | 4.0 s | 6.49 tokens/s | 6.9 GiB |
-| GLM-4.5-Air Q4_K_M | 68.0 GiB | 15.8 s | 0.70 tokens/s | 7.3 GiB |
+| Gemma 4 26B A4B Q4_K_M | 15.8 GiB | 4.0 s | 7.78 tokens/s | 7.0 GiB |
+| Qwen3 30B A3B Q4_K_M | 17.3 GiB | 2.6 s | 15.1 tokens/s | 7.0 GiB |
+| Qwen4 35B A3B Q6_K | 49.7 GiB | 4.2 s | 7.17 tokens/s | 7.0 GiB |
+| GLM-4.5-Air Q4_K_M | 68.0 GiB | 14.7 s | 1.40 tokens/s | 8.8 GiB |
 
 </details>
 
